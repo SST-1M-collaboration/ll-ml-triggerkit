@@ -30,8 +30,9 @@ _RELATIVE_HINT = ("a Window is relative to a trigger time: give the source align
 class Window:
     """``length`` samples starting ``offset`` samples before the trigger time.
 
-    ``clamp=True`` shifts a window that would leave the datacube back inside it (no sample is invented, the pulse is in the window but
-    not always at the same place); the default refuses a configuration in which the window could leave it.
+    ``clamp=True`` shifts a window that would leave the datacube back inside it (no sample is invented, but the trigger is no longer at position
+    ``offset`` of the window for the events at the edges). It is for a source that is already aligned (``align="given"``, one fixed trigger sample). An
+    :class:`Aligner` (a trigger found on the fly) REFUSES a window that could leave the datacube, with ``clamp`` or not: restrict ``observe`` so that it always fits.
     """
     length: int
     offset: int = 0
@@ -91,11 +92,14 @@ class Aligner:
         self.observe_start = 0 if isinstance(self.observe, Full) else int(self.observe.start)
         self.trigger_range = (lo, hi)
         start_lo, start_hi = lo - window.offset, hi - window.offset
-        if not window.clamp and (start_lo < 0 or start_hi + window.length > self.datacube):
+        if start_lo < 0 or start_hi + window.length > self.datacube:
             raise ValueError(
                 f"Window(length={window.length}, offset={window.offset}) on a trigger that can fire on samples {lo}..{hi} needs samples "
-                f"{start_lo}..{start_hi + window.length - 1}, but the datacube holds 0..{self.datacube - 1}. Use a longer datacube, a "
-                "narrower observe window, a smaller offset or length, or Window(clamp=True).")
+                f"{start_lo}..{start_hi + window.length - 1}, but the datacube holds 0..{self.datacube - 1}. Restrict ``observe`` so that the window always fits, "
+                f"e.g. observe=Fixed({window.offset}, {self.datacube - window.length}) on a datacube of {self.datacube}: the trigger is then always at position "
+                f"{window.offset} of the window (a trigger near the edges is not fired on). Window(clamp=True) does not help here: it would move the window back inside "
+                "for the triggers near the edges, so the trigger would be at another place of the window for those events, and nothing would mark them. "
+                "Or use a longer datacube, a smaller offset or length.")
 
     # ------------------------------------------------------------------ describe
     def threshold(self) -> Optional[float]:

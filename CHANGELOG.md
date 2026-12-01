@@ -28,6 +28,7 @@ All notable changes to `ll-ml-triggerkit`. The format follows [Keep a Changelog]
 - `examples/stats_hexcnn_mask.py`: `--data-root` is required (it defaulted to a path of the author's disk).
 - Docstrings and comments no longer refer to the research sandbox the package was extracted from; the stale "run from a folder with `ConfigFile_SST1M/`" lines of five examples are removed (no code read it).
 - Tests: `tests/test_hgq2_boards.py` (the quantized board model builds and a saved copy loads in a new process).
+- `Aligner` refuses a window that could leave the datacube even with `Window(..., clamp=True)` (before, `clamp=True` moved it back inside, so the trigger was not at the same place in the window for the events at the edges, and nothing marked them). The error gives the `observe` that makes the window always fit; `clamp` stays for sources already aligned (`align="given"`). `docs/boards.rst` and the docstring of `train_hexcnn_boards_npe.py` explain the cascade on real noise (50 samples).
 - CI: undefined names are checked with ruff (the tests that need real files are skipped in CI and could not catch them).
 
 ## [0.2.0] - 2026-11-19

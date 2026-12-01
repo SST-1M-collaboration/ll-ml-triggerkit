@@ -62,7 +62,8 @@ def test_the_window_can_never_leave_the_datacube(upstream):
         Aligner(upstream, Window(16, 20), observe=Fixed(16, 50))
     with pytest.raises(ValueError, match="needs samples 16..94"):
         Aligner(upstream, Window(30, 0), observe=Fixed(16, 50))             # trigger at 65 -> ends at 94
-    Aligner(upstream, Window(16, 20, clamp=True), observe=Fixed(16, 50))      # clamped: accepted
+    with pytest.raises(ValueError, match="needs samples -4"):
+        Aligner(upstream, Window(16, 20, clamp=True), observe=Fixed(16, 50))      # clamp does not get round it: refused too
     with pytest.raises(ValueError, match="the stage takes 50"):
         Aligner(upstream, Window(16, 4))                                       # Full(): the chain takes 50 samples, the files 82
 
@@ -94,11 +95,14 @@ def test_trigger_time_modes(upstream):
         assert out["t_trig"][0] == expected
 
 
-def test_clamped_window_shifts_back_inside(upstream):
-    out = Aligner(upstream, Window(16, 20, clamp=True), observe=Fixed(16, 50)).align(*batch([(30, 34)]))
-    assert out["start"][0] == 10 and out["t_trig"][0] == 30                     # 30 - 20, inside
-    out = Aligner(upstream, Window(16, 20, clamp=True), observe=Fixed(16, 50)).align(*batch([(16, 20)]))
-    assert out["start"][0] == 0                                                   # 16 - 20 < 0: shifted to 0
+def test_the_aligner_refuses_a_window_that_can_leave_the_datacube_even_with_clamp(upstream):
+    import warnings
+    with pytest.raises(ValueError, match=r"Fixed\(20, 66\).*clamp=True\) does not help"):
+        Aligner(upstream, Window(16, 20, clamp=True), observe=Fixed(16, 50))      # fires on 16..65, offset 20: the window would start at -4
+    Aligner(upstream, Window(16, 20), observe=Fixed(20, 66 - 16))                 # restricted observe: the window always fits, no clamp needed
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        Aligner(upstream, Window(16, 4, clamp=True), observe=Fixed(16, 50))       # always fits: clamp changes nothing, accepted
 
 
 def test_describe_and_made_by(upstream):

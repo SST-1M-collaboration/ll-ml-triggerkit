@@ -126,8 +126,71 @@ the noise of the validation files. It needs several noise files (default ``False
 ``gamma_rotations=(0, 120, 240)``: each training gamma gets one of these camera rotations at random, and its true image is turned with it (``(0,)``: none). ``nsb_roll=False`` for a noise a trigger
 has already looked at (a roll of the pixels would move its fluctuations); ``True`` (default) for a triggerless one.
 
-``window=Fixed(17, 16)`` and ``RealNoise(..., target_sample=25)``: the real noise has 50 samples, the model reads ``T = 16``; the peak of every shower is put at sample 25 and the model gets
-samples 17 to 32, the peak in the middle. The model must be built with the same ``T``.
+``window``: which samples of the datacube the model reads. The model must be built with the same length ``T``. The choices:
+
+.. code-block:: python
+
+   from triggerkit.cascade import Full, Fixed
+   from triggerkit.alignment import Window
+
+   window=Full()                          # all the samples of the files (50 real, 82 simulated); T = that number
+   window=Fixed(17, 16)                   # samples 17..32, the same for every event, nothing aligned
+   window=Window(16, 8)                   # 16 samples starting 8 BEFORE the trigger time: needs a trigger (below)
+
+``RealNoise(..., target_sample=25, max_shift=0)``: the real noise has 50 samples; the peak of every shower is put at ``target_sample`` (``max_shift=N`` adds a random shift of up to N samples, so
+that the pulse is not always at the same place). With ``Fixed(17, 16)`` and ``target_sample=25`` the model gets samples 17 to 32, the peak in the middle (what the example script does).
+Keep ``target_sample`` inside the window, or the pulse is cut.
+
+What to choose depends on the noise you have:
+
+.. csv-table::
+   :header: "Your noise", "Noise source", "Window", "Gammas"
+   :widths: 24, 30, 18, 28
+
+   "Real night data (pedestal events), no trigger", "``RealNoise(files, signal=...)``", "``Fixed`` or ``Full``", "merged on the noise, peak at ``target_sample``"
+   "Simulated NSB, triggerless", "``nsb=""nsb/*.hdf5""``", "``Fixed`` or ``Full``", "simulated with their own noise, same window"
+   "Simulated NSB already triggered by the TDSCAN (aligned at sample 22)", "``NsbSet(files, align=""given"", at=22, n_simulated=N)``", "``Window(length, offset)``", "aligned on the fly: ``align_with=<the TDSCAN chain>``, ``observe=Fixed(16, 50)``"
+
+* **Real or triggerless noise**: the model sees every event, nothing is aligned. It is a model that runs ALONE, and its false-trigger rate is relative to the raw night sky. A ``Window`` is
+  refused here: it is relative to a trigger time and these events have none. ``nsb_roll=True`` (default) is for the simulated triggerless noise; ``False`` for the real one (the example script).
+* **Real noise with gammas simulated WITHOUT noise**: ``RealNoise(files, signal="r0")`` with the gammas converted by ``triggerkit-convert --waveform r0``. The merge is the sum of the
+  gamma's raw pixels (minus the pedestal stored with them) and a pedestal event of the real files, then the FADC of that event. The alignment is the one of ``RealNoise``: the peak of the
+  gamma ALONE goes to ``target_sample``, whatever the noise. It is an alignment on the signal, NOT on a trigger time. In the deployed trigger the model sits after the TDSCAN and its window is
+  placed on the TDSCAN trigger time, which is not at a fixed distance from the peak: a model trained this way has not seen that distribution (``max_shift`` only spreads the peak at random).
+  It is right for a model that runs alone. For a cascade, align the merged events on the TDSCAN trigger: ``align_with=<chain>``, ``window=Window(T, OFFSET)``,
+  ``observe=Fixed(OFFSET, 50 - T)``, ``nsb_roll=False``. The merge comes first, the TDSCAN then runs on the merged event, and the window is cut around its trigger time. The chain must be built for the
+  ``50 - T`` samples it observes and the 50 real ones: ``TriggerChain(..., num_samples=50 - T, datacube_samples=50)`` (``build_chain`` of ``examples/tdscan_chain.py`` has no such arguments).
+
+  **The edges of the 50 samples.** The window starts ``OFFSET`` samples before the trigger and has ``T`` samples, so it must stay inside the 50. The TDSCAN may only fire on the samples where that is true: this is
+  what ``observe`` is for. With ``T = 16`` and ``OFFSET = 8``, ``observe=Fixed(8, 34)`` lets it fire on samples 8 to 41, and the window then starts at 0 to 33: the trigger is ALWAYS at position 8 of the
+  window. A shower whose trigger would fall in the first 8 or the last 8 samples is lost (not fired on), as in the first samples of any readout. With ``observe=Full()`` the TDSCAN can fire anywhere and a
+  ``Window`` is refused at construction (``needs samples -8..56``): the window could leave the data.
+
+  .. warning::
+     **``Window(..., clamp=True)`` does not get round that refusal: the aligner refuses it too.** ``clamp=True`` would move a window that leaves the data back inside it: a trigger at sample 3 would get
+     the window [0, 16) with the trigger at position 3, a trigger at sample 48 the window [34, 50) with the trigger at position 14. The trigger would then be at a DIFFERENT place in the window for the
+     events at the edges, the model would see a time structure that the real trigger never gives it, and nothing would tell you which events were moved. Restrict ``observe`` instead (the error says
+     how): the trigger is then always at the same place, and the events that cannot have a full window are not fired on. ``clamp=True`` is kept for a source that is already aligned (``align="given"``,
+     one fixed trigger sample), where every window is moved by the same amount.
+
+  Checked on 6 observation files of 2026-11-14 (3957 pedestal events read) and 1163 gammas of 50-200 p.e. merged on them, with the deployed TDSCAN (tau 97.95) and ``observe=Fixed(8, 34)``,
+  ``Window(16, 8)``: the windows are exactly the merged events cut at ``window_start``; the trigger is at position 8 for all 830 gammas that come out; the gamma peak sits at position 11 or 12 of
+  the window for most of them (9 to 15), the dispersion between the trigger and the peak, which ``target_sample`` alone does not give. The same 850 of 1163 gammas and 2 of 3957 noise events pass as
+  with ``observe=Full()`` (no trigger fell in the lost edges here). Only 2 noise events of 3957 (0.05 %) pass this TDSCAN, against about 1 % for a 50 kHz trigger: the cascade would have almost no noise to
+  learn from, unless the TDSCAN threshold is lowered (tau 82.55 lets 1 % of the noise and 80 % of the gammas through). No training was run that way.
+* **TDSCAN-triggered noise**: the model runs AFTER the TDSCAN (a cascade) and only sees what it fired on. The noise file already holds triggered events only, aligned at sample ``at``, so the
+  number of events simulated cannot be read from it: give ``n_simulated``. The gammas have no such file: the TDSCAN is run on them when they are read, the ones it does not fire on are dropped, and
+  the window is cut around its trigger time (``trig_time="rising"``, ``"falling"`` or ``"middle"``). Each batch then has ``features["t_trig"]`` and ``features["window_start"]``. Use ``nsb_roll=False``:
+  a trigger has already looked at this noise.
+
+.. code-block:: python
+
+   noise = NsbSet("nsb/tdscan50k/*.hdf5", align="given", at=22, n_simulated=12_500_000)
+   dataset = TriggerDataset(Simulation(gamma=gammas, nsb=noise), window=Window(16, 8),
+                            align_with=tdscan_chain, observe=Fixed(16, 50), nsb_roll=False, ...)
+
+The example script does the first row only (real noise, ``Fixed``). The cascade on real noise is described above (checked, not trained). The simulated NSB rows use the tools of :doc:`dataset` (Alignment)
+and :mod:`triggerkit.alignment`; they were not run here, and no per-board training was run on any of the three.
 
 ``max_{gamma,nsb,extra}_samples_{train,val}``: events READ per source and split. The script gives ``--max-samples`` (50000) to training and a quarter to validation. ``n_pe_{min,max}_{train,val}`` is
 another thing: a strict window on the n_pe of the whole shower, applied when the events are read.
