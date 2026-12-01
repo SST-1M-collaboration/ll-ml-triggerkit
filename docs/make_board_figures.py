@@ -1,4 +1,4 @@
-"""Make the figures of ``docs/boards.rst``: how the camera is split between the 3 FPGA boards, and how a shower is counted on each board.
+"""Make the figures of ``docs/boards.rst``: how the camera is split between the 3 FPGA boards, the network that reads them, and how a shower is counted on each board.
 
     python docs/make_board_figures.py GAMMA_FILE.hdf5
 
@@ -217,11 +217,81 @@ def npe_figure(gamma_file):
     return path
 
 
+def network_figure():
+    """The network of ``examples/train_hexcnn_boards_npe.py`` (the float one; the quantized one has the same layers). Shapes without the batch axis; the parameters are those of ``make_model``."""
+    fig, ax = plt.subplots(figsize=(9.0, 11.0))
+    ax.set_xlim(0, 100)
+    ax.set_ylim(0, 128)
+    ax.axis("off")
+    cx, w = 22, 56                                              # the column of the boxes
+
+    def box(y, h, lines, face="white", edge=INK, x=cx, width=w):
+        """``lines``: the first one is the name (bold), the others the detail (grey). ``y`` is the top of the box."""
+        ax.add_patch(plt.Rectangle((x, y - h), width, h, facecolor=face, edgecolor=edge, linewidth=1.1))
+        n = len(lines)
+        for i, line in enumerate(lines):
+            ax.text(x + width / 2, y - h * (i + 1) / (n + 1), line, ha="center", va="center", fontsize=9.5 if i == 0 else 8.2,
+                    color=INK if i == 0 else GREY, fontweight="bold" if i == 0 else "normal")
+
+    def arrow(x0, y0, x1, y1):
+        ax.annotate("", xy=(x1, y1), xytext=(x0, y0), arrowprops=dict(arrowstyle="-|>", color=INK, lw=1.0, shrinkA=0, shrinkB=0))
+
+    mid = cx + w / 2
+    ax.text(50, 127, "4 809 parameters (float model). Shapes are per board, without the batch axis.", ha="center", va="center", fontsize=8.5, color=GREY)
+    # -- the wiring: the camera onto three grids, the boards folded into the batch axis
+    box(123, 8, ["waveform", "432 patches x 16 samples"], face=LIGHT)
+    arrow(mid, 115, mid, 111)
+    box(111, 8, ["ScatterToBoards", "the 3 boards on the same 19 x 14 grid"], face=LIGHT)
+    for k, board in enumerate(("B1X", "B2X", "B3X")):
+        x = cx + 4 + k * 18
+        ax.add_patch(plt.Rectangle((x, 96), 14, 5, facecolor=tint(COLOUR[board], 0.3), edgecolor=COLOUR[board], linewidth=1.2))
+        ax.text(x + 7, 98.5, board, ha="center", va="center", fontsize=9, color=INK, fontweight="bold")
+        arrow(x + 7, 103, x + 7, 101)
+        ax.plot([x + 7, x + 7], [103, 103], color=INK)
+    ax.text(cx + w + 2, 98.5, "(3B, 16, 19, 14, 1)\nthe boards are folded\ninto the batch axis", ha="left", va="center", fontsize=8, color=GREY)
+    # -- the core of ONE board, the same weights for the three
+    layers = [["temporal_0", "convolution along time, kernel 5, stride 2, 8 channels, ReLU", "(8, 19, 14, 8)    48 parameters"],
+              ["temporal_1", "convolution along time, kernel 3, 8 channels, ReLU", "(8, 19, 14, 8)    200 parameters"],
+              ["time_mean", "mean over time", "(19, 14, 8)"],
+              ["spatial_shared", "hexagonal convolution, 1 ring, 16 channels, ReLU", "(19, 14, 16)    912 parameters"],
+              ["spatial_trigger", "hexagonal convolution, 1 ring, stride 2, 32 channels, ReLU", "(9, 7, 32)    3 616 parameters"],
+              ["global_mean", "mean over the cells", "(32)"]]
+    h, gap, y = 10, 3.2, 90
+    frame_top = y + 3
+    for k, lines in enumerate(layers):
+        box(y, h, lines)
+        if k < len(layers) - 1:
+            arrow(mid, y - h, mid, y - h - gap)
+        y -= h + gap
+    frame_bottom = y + gap - 2
+    ax.add_patch(plt.Rectangle((cx - 4, frame_bottom), w + 8, frame_top - frame_bottom, facecolor="none", edgecolor=GREY, linewidth=1.0, linestyle="--"))
+    ax.text(cx - 6.5, (frame_top + frame_bottom) / 2, "ONE network, the same weights for the three boards", rotation=90, ha="center", va="center", fontsize=8.5, color=GREY)
+    arrow(mid, frame_bottom, mid, frame_bottom - 3)
+    # -- back to the event axis and the decision
+    y = frame_bottom - 3
+    box(y, 8, ["UnfoldBoards", "(3, 32): the boards are an axis again"], face=LIGHT)
+    arrow(mid, y - 8, mid, y - 11)
+    y -= 11
+    box(y, 8, ["dense_out: Dense(1)", "(3, 1)    33 parameters, the same for the three boards"])
+    y -= 8
+    left, right = cx - 6, cx + w - 22
+    box(y - 7, 9, ["board_logits  (3)", "the loss is here, one per board"], face=tint(COLOUR["B1X"], 0.6), edge=COLOUR["B1X"], x=left, width=28)
+    box(y - 7, 9, ["trigger  (1)", "BoardMax: fires if ANY board does"], face=LIGHT, x=right, width=28)
+    arrow(mid - 8, y, left + 14, y - 7)
+    arrow(mid + 8, y, right + 14, y - 7)
+    ax.set_ylim(y - 18, 129)
+    fig.tight_layout()
+    path = os.path.join(OUT, "boards_network.png")
+    fig.savefig(path, dpi=DPI, facecolor="white")
+    plt.close(fig)
+    return path
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     os.makedirs(OUT, exist_ok=True)
-    for path in (camera_figure(), grid_figure(), npe_figure(sys.argv[1])):
+    for path in (camera_figure(), grid_figure(), network_figure(), npe_figure(sys.argv[1])):
         print("written", path)
 
 
