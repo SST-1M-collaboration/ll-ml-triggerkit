@@ -208,7 +208,7 @@ def _publish_together(writers):
 
 
 class TriggerCascade:
-    """An ordered cascade of frozen :class:`TriggerChain` stages.
+    """An ordered cascade of frozen :class:`~triggerkit.TriggerChain.TriggerChain` stages.
 
     Parameters
     ----------

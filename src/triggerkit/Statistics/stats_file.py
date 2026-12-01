@@ -1,5 +1,7 @@
 """Read a ``stats_v2`` statistics file (see :mod:`triggerkit.Statistics.H5StatsWriter` for the layout).
 
+Example::
+
     stats = StatsFile(path)
     stats.uuid, stats.created_utc, stats.description["text"]         # which run this is, when it was made, what it tested
     stats.fold_names                                                  # ['rot0_original_medium', 'rot120_original_medium', ...]
@@ -35,6 +37,12 @@ def _s(x) -> str:
 
 
 class StatsFile:
+    """One ``stats_v2`` statistics file, opened for reading (see the module docstring for an example).
+
+    ``path`` is the HDF5 file written by ``compute_statistics``; a file of an older format is refused. The small tables (folds, sources, description) are read at once,
+    the columns of the events and of the scores when they are first asked for.
+    """
+
     def __init__(self, path: str):
         self.path = str(path)
         with h5py.File(self.path, "r") as f:

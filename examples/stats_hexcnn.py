@@ -1,7 +1,5 @@
 """Compute SST-1M trigger statistics for the hex 3D-CNN chain -- on triggerkit.
 
-Port of the sandbox's ``evaluate_perf_hexcnn.py`` onto the packaged API.
-
 Reopening the trained CNN is trivial: examples/train_hexcnn.py saves the whole
 threshold-terminated model as one ``.keras`` file, and every custom layer
 (adapter + Conv3D + hexagdly + classifier + threshold) is
@@ -10,11 +8,8 @@ calls ``tf.keras.models.load_model`` under the hood and rebuilds the exact graph
 -- NO redefining the architecture, no ``make_body``, and no ``keras_hexagdly``
 import needed here. It even reloads the ``_history.json`` sidecar if present.
 
-    sandbox                                    triggerkit
-    --------------------------------------------------------------------------
-    build_adapter(...) + predict_keras.*   -> chain.compile_chain(model_path=MODEL.keras)
-    (find_threshold_for_target_rate, compute_statistics are TriggerChain
-     methods, unchanged)
+``chain.compile_chain(model_path=MODEL.keras)`` is all it takes; ``find_threshold_for_target_rate``
+and ``compute_statistics`` are ``TriggerChain`` methods.
 
 Run it (quote the globs; repeat --condition for several NSB conditions, the
 first one is the reference):

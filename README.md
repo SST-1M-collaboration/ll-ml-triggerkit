@@ -26,6 +26,29 @@ import triggerkit
 from triggerkit.TriggerChain import TriggerChain
 ```
 
+## Documentation
+
+The pages are in `docs/` (Sphinx): installation, concepts, conversion, merge, real noise on the fly, dataset, training, statistics, reports, night report, viewer,
+the example scripts, and an API reference made from the docstrings. The sections below are a summary; the pages say more.
+
+```bash
+pip install -r docs/requirements.txt numpy h5py scipy matplotlib astropy hdf5plugin
+PYTHONPATH=src sphinx-build -b html docs docs/_build/html          # then open docs/_build/html/index.html
+```
+
+| You want to | Page | Start from |
+|---|---|---|
+| turn simtel or real `*.fits.fz` files into HDF5 | `docs/conversion.rst` | `triggerkit-convert --help` |
+| put simulated gammas on real noise | `docs/merge.rst`, `docs/real_noise.rst` | `triggerkit-merge --help`, `examples/train_realnoise.py` |
+| train a TDSCAN or a CNN | `docs/dataset.rst`, `docs/training.rst` | `examples/train_tdscan.py`, `examples/train_hexcnn_boards.py` |
+| weight by n_pe, reject protons, catch muons | `docs/training.rst` | `examples/train_realnoise.py` |
+| the same, board by board (B1X, B2X, B3X), with the split of the camera explained | `docs/boards.rst` | `examples/train_hexcnn_boards_npe.py` |
+| measure a trigger and compare several | `docs/statistics.rst`, `docs/statistics_examples.rst`, `docs/report.rst` | `examples/stats_tdscan.py`, `examples/stats_report.py` |
+| report on a real night (patch7 and TDSCAN on together) | `docs/night_report.rst` | `triggerkit-night-report --help` |
+| look at the events of a simtel file | `docs/viewer.rst` | `triggerkit-viewer` |
+
+What each script of `examples/` shows: `docs/examples.rst`.
+
 ## Statistics files and data sources
 
 * `triggerkit.data.Simulation(gamma=..., proton=..., muon=..., nsb=NsbSet(...))` gathers the files of each event type (paths, glob patterns or lists)
@@ -257,6 +280,16 @@ simulation once with `--true-signal`, and give the dataset `Simulation(gamma=...
 meets a noise event drawn from the pool with a generator seeded by `seed`, the gamma's file name and its event number (reproducible), its peak lands on sample 25 (plus an
 optional random shift). The NSB rows are the pedestal events themselves. The addition is made on the raw pixels, with the arithmetic of `triggerkit-merge` (`true_signal_r0` of the simulation, the pedestal of the real event): checked identical to `triggerkit.tools.merge.merge_pixels` for the same pairs on real data and on synthetic files (0 cell differs); about 0.37 ms per gamma (1.9 ms before the cache of `sst1m.patch_triplets`, measured on the GPU box). More in `docs/real_noise.rst`.
 
+## Report of a real acquisition: `triggerkit-night-report`
+
+```bash
+triggerkit-night-report /data/sst1m_2026_11_14 --aux /data/aux_2026_11_14 --output night_report --jobs 6      # or: python -m triggerkit.realdata.report ...
+```
+
+Takes the `*.fits.fz` files of an acquisition where patch7 and the TDSCAN were on together and writes `report.pdf` and its figures: trigger rates, NSB, noise and physics fits, ROC curves,
+patch7 against TDSCAN. The thresholds and the period are found in the slow control and the FPGA decisions. It needs protozfits, scipy and matplotlib, no TensorFlow and no ctapipe, so it also
+runs in the sst1mpipe environment. More in `docs/night_report.rst`.
+
 ## Layout
 
 - `src/triggerkit/` — the library.
@@ -267,15 +300,14 @@ optional random shift). The NSB rows are the pedestal events themselves. The add
     scores), the true signal of a simulated event (`true_signal.py`, with its pulse and single-p.e. files in `camera/data/`) and the eventio blocks (`simtel_blocks.py`).
   - `tools/` — `triggerkit-convert` (`convert.py`, `convert_simtel.py`, `convert_real.py`, `stages_table.py`, `side_tables.py`, `rotated_copies.py`, `file_lists.py`) and `triggerkit-merge` (`merge.py`).
   - `viewer/` — the simtel viewer (`triggerkit-viewer`).
+  - `realdata/` — the report of a real acquisition (`triggerkit-night-report`).
   - Per-board trigger (B1X/B2X/B3X): `models/boards.py` (`CameraBoardSplitter`), the `ScatterToBoards` / `UnfoldBoards` / `BoardMax` layers and `TriggerDataset(split="board")`; see `examples/train_hexcnn_boards.py`.
-- `examples/` — train / evaluate / show scripts.
+- `examples/` — train / evaluate / show scripts, one per use (`docs/examples.rst`).
 - `tests/`
 
 ## Status
 
-Bootstrapping: package extracted from the `python-reference` research sandbox and
-renamed to `triggerkit`. Incremental refactor in progress (dataset, pluggable
-model bodies, cascade statistics).
+Version 0.x: the API can still change between minor versions; [CHANGELOG.md](CHANGELOG.md) lists what changed. The package was extracted from a research repository; the examples are written to be read and copied, and need no file of it.
 
 ## Tests
 

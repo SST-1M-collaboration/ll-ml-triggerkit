@@ -119,7 +119,7 @@ def camera_factor(A, mask, camera_log, span):
         return 1.0, None
     t, queue, _ = camera_log
     inside = (t >= A["utc"][mask].min()) & (t <= A["utc"][mask].max())
-    if not inside.any():
+    if not inside.any() or span <= 0:                           # a period of one event per file has no duration: no recorded rate to compare the counter with
         return 1.0, None
     rate = float(np.median(queue[inside]))
     return rate / (mask.sum() / span), rate
@@ -143,7 +143,7 @@ def dataset(A, pair, camera_log=None):
     return x, d
 
 
-def equalise(x, thr_td):
+def equalise(x):
     """The same events with patch7 'firing' above a raised threshold: the highest one that still gives at least as many events as the TDSCAN fired (the FPGA decision of patch7 is replaced;
     every such event was recorded since the FPGA threshold is lower). ``thr7_eff`` is the threshold in use, ``quiet`` the events neither fires."""
     y = dict(x)

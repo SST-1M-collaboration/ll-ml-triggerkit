@@ -1,14 +1,8 @@
 """Train the TDSCAN trigger chain with a pairwise-AUC loss -- on triggerkit.
 
-This is the sandbox's ``main_train_tdscan_bce.py`` ported onto the packaged API.
-Nothing about the training recipe changed; only the imports did:
-
-    sandbox                              triggerkit
-    -------------------------------------------------------------------
-    tdscan_chain.build_chain(...)     -> TDSCANBody(...).build(chain)
-    train_utils.<fn>                  -> triggerkit.training.<fn>
-    (inline dataset kwargs)           -> TriggerDataset(...) + train_chain(dataset=)
-    dataset_config.get_*_files        -> gamma/NSB file lists you pass in
+The pieces: ``TDSCANBody(...).build(chain)`` builds the chain, ``TriggerDataset(...)`` gives the
+batches (``train_chain(dataset=...)`` takes it as it is), the helpers are in ``triggerkit.training``,
+and the gamma and NSB file lists are what you pass in.
 
 Multi-start training: the TDSCAN model is tiny (6-15 params), so we train
 ``N_FILTERS`` independent filters in parallel in one forward pass (random
@@ -43,7 +37,7 @@ from triggerkit.data import TriggerDataset
 from triggerkit.models import TDSCANBody, generate_lin_space_edges
 from triggerkit.training import NpeWeighting
 
-# --- Config (mirrors the sandbox script) -------------------------------------
+# --- Config -------------------------------------
 PERCENT_VALIDATION = 0.2
 N_FILTERS = 20            # parallel random restarts; best one is kept
 BATCH_SIZE = 32
@@ -139,8 +133,8 @@ def main():
     print(f"Found {len(gamma_files)} training gamma files, {len(nsb_files)} NSB files.")
 
     # --- The training chain: N_FILTERS parallel restarts (collapsed to 1 below).
-    # TDSCANBody(...).build(chain) replaces tdscan_chain.build_chain: the TDSCAN body
-    # appends the exact same stages ([score_quantizer] -> tdscan -> max-pool ->
+    # TDSCANBody(...).build(chain): the TDSCAN body
+    # appends the stages ([score_quantizer] -> tdscan -> max-pool ->
     # threshold) and hands back the tdscan/threshold layer handles.
     chain = TriggerChain(gamma_files, simtel_nsb_path=nsb_files)
     body = TDSCANBody(filters=N_FILTERS, **_tdscan_hw_kwargs())
@@ -195,8 +189,7 @@ def main():
     ]
 
     # --- Data source: one TriggerDataset, injected into train_chain -----------
-    # This replaces the pile of inline dataset kwargs the sandbox passed to
-    # train_chain; train_chain(dataset=...) uses it verbatim.
+    # train_chain(dataset=...) uses it verbatim.
     dataset = TriggerDataset(
         gamma_files, nsb_files,
         batch_size=BATCH_SIZE,

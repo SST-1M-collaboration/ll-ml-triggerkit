@@ -10,7 +10,7 @@
   in the simulations). NOT the old digital-sum -> TDSCAN hybrid of the first conversion scripts: the deployed TDSCAN reads ``alpha`` directly.
 
 Checked: the same scores as the TensorFlow chain of ``tdscan_chain.build_chain`` (identical on 325 simulated events) and the same decisions as the FPGA on 11 982 + 11 982 recorded
-real events (``python-reference/validate_vs_fpga.py``). The window is whatever ``T`` is given: the taps are zero-padded at both ends, as in the viewer.
+real events (a validation made in the research repository, not shipped here). The window is whatever ``T`` is given: the taps are zero-padded at both ends, as in the viewer.
 """
 from functools import lru_cache
 

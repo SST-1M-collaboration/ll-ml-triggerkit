@@ -66,6 +66,7 @@ __all__ = [
 _REGISTRATION_MODULES = (
     "triggerkit.models.layers",
     "triggerkit.models.tdscan",
+    "triggerkit.models.hgq2",   # FoldCells / UnfoldCells of the quantized model (needs the qat extra)
     "triggerkit.training.losses",
     "triggerkit.training.metrics",
     "triggerkit.Stages.TDSCAN",

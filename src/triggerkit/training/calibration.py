@@ -1,8 +1,7 @@
 """Threshold (tau/temp) calibration from a real forward pass.
 
 Runs the chain up to its pre-threshold score on a small gamma+NSB sample and
-picks ``tau`` (and optionally ``temp``) from the resulting score split. Split out
-of the sandbox's ``train_utils.py``; behaviour unchanged.
+picks ``tau`` (and optionally ``temp``) from the resulting score split. 
 """
 
 import numpy as np

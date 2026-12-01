@@ -3,7 +3,7 @@
 A loss and a metric for the gammas against the NSB say nothing about protons and muons. This callback scores the validation stream and
 the watched sources (``TriggerDataset(watch=[...]).watch_datasets()``, protons and muons that are NOT learned from) with the model in
 inference mode, sets the cut on the NSB (the achievable cut whose NSB fraction is closest to ``nsb_fraction``,
-:func:`triggerkit.Statistics.metrics.pick_threshold_from_scores`, as the statistics do) and prints the fraction of every type above it:
+:func:`triggerkit.Statistics.metrics.pick_threshold_from_scores`, as the statistics do) and prints the fraction of every type above it::
 
     PARTICLES epoch=3 cut=-8.123 nsb=0.0100 gamma=0.3612 proton=0.0214 muon=0.4033
 
@@ -20,6 +20,27 @@ NAMES = {code: name for name, code in PARTICLES.items()}
 
 
 class ParticleRates(keras.callbacks.Callback):
+    """Print the fraction of every type of particle above the cut that keeps ``nsb_fraction`` of the NSB, once per epoch (see the module docstring).
+
+    Parameters
+    ----------
+    val_ds : tf.data.Dataset
+        Batches ``(inputs, targets)`` of the validation stream; ``targets[particle_key]`` is the type code of every event (``features["particle"]``).
+        The cut is set on its NSB events.
+    watch : dict {name: tf.data.Dataset} or None
+        Sources that are scored with the same cut and not learned from (``TriggerDataset.watch_datasets()``), printed under their name.
+    output : str
+        Name of the model output that holds the score, when the model returns a dict.
+    particle_key : str
+        Name of the type code in ``targets``.
+    nsb_fraction : float
+        Fraction of the NSB events the cut keeps (0.01: 1 %), strictly between 0 and 1.
+    batches : int
+        Batches scored per dataset and per epoch.
+
+    The values go to ``logs`` as ``val_<type>_at_nsb`` and ``val_cut``.
+    """
+
     def __init__(self, val_ds, watch=None, output="trigger", particle_key="particle", nsb_fraction=0.01, batches=100):
         super().__init__()
         if not 0.0 < nsb_fraction < 1.0:

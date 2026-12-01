@@ -1,10 +1,10 @@
 """Training utilities for the trigger chain.
 
 Losses, metrics, per-epoch loggers, tau/temp calibration, held-out best-filter
-selection, and TDSCAN weight helpers. This was one ``train_utils.py`` in the
-research sandbox; it is split here by concern. Everything is re-exported at this
-package level, and ``triggerkit.train_utils`` re-exports it too, so old
-``train_utils.<name>`` call sites keep working.
+selection, and TDSCAN weight helpers. It is split by concern (losses, metrics,
+loggers, calibration, ...). Everything is re-exported at this package level, and
+``triggerkit.train_utils`` re-exports it too, so older ``train_utils.<name>``
+call sites keep working.
 """
 
 from triggerkit.training.calibration import (

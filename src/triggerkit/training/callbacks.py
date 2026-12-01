@@ -1,8 +1,7 @@
 """Per-epoch training loggers.
 
 Concise per-filter logging for the multi-filter restart training (one line per
-epoch, one line per TDSCAN filter). Split out of the sandbox's ``train_utils.py``;
-behaviour unchanged. Note ``WeightStatsLogger`` reads TDSCAN-specific attributes
+epoch, one line per TDSCAN filter). Note ``WeightStatsLogger`` reads TDSCAN-specific attributes
 (``kernel_rings`` / ``kernel``, penalty targets), so it only applies to a TDSCAN
 body, not the generic CNN.
 """
@@ -26,7 +25,6 @@ class PerFilterAUCLogger(tf.keras.callbacks.Callback):
 
     def on_epoch_end(self, epoch, logs=None):
         logs = logs or {}
-        train = [logs.get(f"auc_f{k}") for k in range(self.n_filters)]
         val = [logs.get(f"val_auc_f{k}") for k in range(self.n_filters)]
 
         def fmt(arr):

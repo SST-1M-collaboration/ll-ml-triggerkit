@@ -3,9 +3,9 @@
 Keras' ``AUC(from_logits=True)`` bins the sigmoid of the logit into a fixed number of thresholds between 0 and 1. The logits of these
 triggers are very negative (about -10 for the NSB), so almost every event falls in the first bin and the metric says little (it read 0.93
 on the training stream and 0.6 on validation while the exact AUC of the same model is the same on both). This callback scores a fixed number of
-batches of the training stream and of the validation set with the model in inference mode, once per epoch, and prints
+batches of the training stream and of the validation set with the model in inference mode, once per epoch, and prints::
 
-    EXACT epoch=3 train_auc=0.7551 val_auc=0.7569 train_eff1=0.384 val_eff1=0.390 train_n=19200 val_n=19200
+    EXACT epoch=3 train_auc=0.7551 train_eff1=0.3840 val_auc=0.7569 val_eff1=0.3900 train_n=19200 val_n=19200
 
 ``eff1`` is the efficiency on the positives when the cut keeps 1 % of the negatives (the cut only depends on the negatives): the achievable cut closest to 1 %
 (:func:`triggerkit.Statistics.metrics.pick_threshold_from_scores`, the rule of the statistics), not a quantile, which undershoots on quantized scores.
@@ -24,6 +24,24 @@ from triggerkit.Statistics.metrics import pick_threshold_from_scores
 
 
 class ExactMetrics(keras.callbacks.Callback):
+    """Print the exact AUC and the efficiency at 1 % of the negatives once per epoch, and put them in ``logs`` (see the module docstring).
+
+    Parameters
+    ----------
+    train_ds, val_ds : tf.data.Dataset or None
+        Batches ``(inputs, targets)``; ``targets[output]`` is the hard 0/1 label, ``(B, 1)``, and ``targets[zone_key]``, when present, the flag "in the n_pe zone".
+        ``None`` leaves that split out.
+    batches : int
+        Batches scored per split and per epoch (the same first ones of a dataset that is not shuffled).
+    output : str
+        Name of the model output that holds the score: the model returns a dict with that key.
+    zone_key : str
+        Name of the zone flag in ``targets``.
+
+    The values go to ``logs`` as ``<split>_exact_auc``, ``<split>_exact_eff1`` and, with a zone, ``<split>_exact_zone_auc`` and ``<split>_exact_zone_eff1``
+    (``<split>``: ``train`` or ``val``), so a ``ModelCheckpoint`` or a ``CSVLogger`` placed AFTER this callback can read them.
+    """
+
     def __init__(self, train_ds, val_ds, batches=300, output="trigger", zone_key="in_zone"):
         super().__init__()
         self.train_ds, self.val_ds, self.batches, self.output, self.zone_key = train_ds, val_ds, batches, output, zone_key

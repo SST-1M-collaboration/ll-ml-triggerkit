@@ -315,7 +315,7 @@ class SimTelTFDataset:
         )
 
         if self.cfg.ignore_errors:
-            # WARNING:tensorflow:From /home/tanguy/Desktop/tm-ctao/Code/Stat/triggerkit/FileIO/FileOpenerCTAO.py:704: ignore_errors (from tensorflow.python.data.experimental.ops.error_ops) is deprecated and will be removed in a future version.
+            # WARNING:tensorflow:From FileOpenerCTAO.py:704: ignore_errors (from tensorflow.python.data.experimental.ops.error_ops) is deprecated and will be removed in a future version.
             # ds = ds.apply(tf.data.experimental.ignore_errors())
             ds = ds.ignore_errors()
 

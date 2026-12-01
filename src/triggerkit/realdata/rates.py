@@ -10,6 +10,7 @@ R = -ln(1 - f) / W (Poisson). At low NSB the tail of f is noise followed by a pl
 * T0P: first threshold where the fitted noise is below NOISE_FRACTION of the physics (iterated);
 * ROC: one point per threshold, FP = N(T) and TP = (measured total rate) - FP above the camera threshold (no physics model); below it nothing was recorded and the physics fit P(T), rescaled to join, extends
   the curve (dashed). Bands from 100 joint bootstraps (windows for the noise, events for the physics).
+
 The triggered rates are multiplied by the DAQ factor C (the DAQ writes only part of the triggers, see :func:`triggerkit.realdata.period.camera_factor`) through ``span_eff = span / C``.
 """
 import numpy as np
@@ -163,7 +164,9 @@ def total_rate(ev, grid, span_eff):
 
 def fit_algorithm(k, thr, ped, ev, n, span_eff, grid, passes=3):
     """Noise + physics fit of one algorithm: a dict (T0N, noise parameters, T0P, physics rate P and noise rate N on the grid, physics parameters)."""
-    t0n = np.sort(ped)[-max(N_TAIL_MIN, int(round(N_TAIL_FRACTION * n)))] - 0.5
+    if len(ped) < N_TAIL_MIN:
+        raise ValueError(f"{k}: the analysed period has {len(ped)} pedestal windows, the noise fit needs at least {N_TAIL_MIN}: give more files of that period")
+    t0n = np.sort(ped)[-min(len(ped), max(N_TAIL_MIN, int(round(N_TAIL_FRACTION * n))))] - 0.5
     t0p = thr + 3 * T0P_MIN_GAP[k]
     for _ in range(passes):
         r_in, pp, n_in = physics_fit(ev, span_eff, t0p, k)
@@ -217,6 +220,8 @@ def fits(d, n_boot=100, progress=print):
         meas = _measured_roc(fp_grid, f["N"], f["total"], grid, thr)
         boots_meas = np.array([_measured_roc(fp_grid, n_, t_, grid, thr) for n_, t_ in zip(f["boots_N"], f["boots_tot"])])
         ok = np.isfinite(meas)
+        if not ok.any():
+            raise ValueError(f"{k}: no point of the ROC could be measured above the camera threshold {thr} (no noise or no triggered event left there): nothing to report for this algorithm")
         j = int(np.flatnonzero(ok)[-1])                                           # the largest FP that was measured (the camera threshold)
         scale = meas[j] / f["roc_c"][j]                                           # the physics fit, rescaled to join the measured curve
         main = np.where(ok, meas, f["roc_c"] * scale)
@@ -251,6 +256,8 @@ def rate_knee(thresholds, rate, end_hz=5.0, smooth=4):
     """Inflection point of log10(rate) against the threshold: the point farthest from the line that joins the first point to the one where the rate falls to ``end_hz``."""
     from scipy.ndimage import gaussian_filter1d
     keep = rate >= end_hz
+    if keep.sum() < 3:
+        raise ValueError(f"the rate curve has {int(keep.sum())} point(s) above {end_hz} Hz: too few to find its inflection point")
     t, y = thresholds[keep], gaussian_filter1d(np.log10(rate[keep]), smooth)
     xn, yn = (t - t[0]) / (t[-1] - t[0]), (y - y[-1]) / (y[0] - y[-1])
     k = int(np.argmax(np.abs(yn - (1 - xn))))

@@ -54,7 +54,9 @@ _STRING = h5py.string_dtype()
 
 
 class H5StatsWriter:
-    """Write a ``stats_v2`` file. Usage::
+    """Write a ``stats_v2`` file.
+
+    Usage::
 
         w = H5StatsWriter(path, trigger_chain=chain_info, camera_name="DigiCam", description="what this run tests")
         w.set_files(paths)

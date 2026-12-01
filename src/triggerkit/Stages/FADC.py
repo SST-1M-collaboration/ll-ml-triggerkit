@@ -2,7 +2,6 @@ import numpy as np
 from ctapipe.instrument import CameraGeometry
 import astropy.units as u
 import tensorflow as tf
-from keras.saving import register_keras_serializable
 
 from triggerkit.camera import sst1m
 

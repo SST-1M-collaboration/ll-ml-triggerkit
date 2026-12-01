@@ -17,6 +17,7 @@ extensions = [
 ]
 
 html_theme = "sphinx_rtd_theme"
+templates_path = ["_templates"]         # autosummary/module.rst: a module page shows the full docstring of its classes and functions, not only their first line
 exclude_patterns = ["_build", "refonte_82_bins.md"]    # the French working plan is not part of the site
 
 # The API pages must build without a GPU stack: the heavy packages are replaced by mocks.

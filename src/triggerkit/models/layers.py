@@ -36,8 +36,7 @@ class ScatterToGrid(keras.layers.Layer):
 
     ``T`` is the kept time window ``[time_skip, time_skip + time_window)``; when
     ``time_window`` is ``None`` the full remaining span is kept. The scatter is a
-    constant ``(P, H*W)`` matmul (one-hot per pixel), exactly the trick the hex
-    CNN sandbox used, kept inside the graph so adapter + CNN train/save as one.
+    constant ``(P, H*W)`` matmul (one-hot per pixel), a standard trick, kept inside the graph so adapter + CNN train/save as one.
 
     A window that does not fit in the samples given raises ``ValueError`` (instead of keeping fewer samples): when the model is built if the number of samples is known, else at the first batch.
 

@@ -1,5 +1,7 @@
 """simtel.gz -> HDF5 for ctapipe, with the FADC stage of the SST-1M trigger applied (432 patch triplets, 8 bit).
 
+Usage::
+
     triggerkit-convert --to-process-file FILE.simtel.gz --output-hdf5-file FILE.hdf5 [--max-events N] [--waveform r0alpha|r0|both] [--stages] [--stack-stages] [--photoelectron-times] [--true-signal] [--rotations DEG [DEG ...]]
 
 (``triggerkit-convert`` picks this converter for a ``.simtel.gz`` file and :mod:`triggerkit.tools.convert_real` for a ``.fits.fz`` one; this module also runs alone.)

@@ -29,8 +29,16 @@ Data layout
 Package layout
 --------------
 
-* ``triggerkit/TriggerChain.py``: the core chain (``train_chain``, ``compute_statistics``, ``show_trigger_chain``).
-* ``Stages/ Loss/ Metric/ Callback/ Statistics/ FileIO/``: building blocks.
-* ``data/ models/ training/``: the dataset, pluggable model bodies, training utilities.
-* ``camera/``: the SST-1M camera tables, the numpy FADC and stages, the true signal of a simulated event.
-* ``tools/``: ``triggerkit-convert`` and ``triggerkit-merge``. ``viewer/``: ``triggerkit-viewer``.
+* ``triggerkit/TriggerChain.py``: the core chain, :class:`~triggerkit.TriggerChain.TriggerChain` (``add_stage``, ``compile_chain``, ``train_chain``, ``compute_statistics``, ``show_trigger_chain``).
+* ``Stages/ Loss/ Metric/ Callback/``: the TensorFlow stages of a chain (FADC, patch7, TDSCAN, thresholds) and what trains them.
+* ``data/``: the description of the files (``Simulation``), the training dataset (``TriggerDataset``) and the real noise merged on the fly (``RealNoise``). See :doc:`dataset` and :doc:`real_noise`.
+* ``models/``: pluggable model bodies (``build_chain``, ``SequentialBody``, ``TDSCANBody``, the per-board layers). ``training/``: weights by photoelectrons, losses, callbacks, calibration. See :doc:`training`.
+* ``alignment.py``, ``cascade.py``, ``augment.py``: where a chain looks in time, a chain behind another one, and the folds (rotations, shifts) of the statistics.
+* ``Statistics/``: the statistics file (``StatsFile``), its metrics and the reports (``StatPlotter``). See :doc:`statistics` and :doc:`report`.
+* ``FileIO/``: the readers of the HDF5 and simtel files, one process per file.
+* ``camera/``: the SST-1M camera tables, the numpy FADC and stages, the rotations of the camera, the true signal of a simulated event.
+* ``tools/``: ``triggerkit-convert`` and ``triggerkit-merge`` (:doc:`conversion`, :doc:`merge`).
+* ``realdata/``: ``triggerkit-night-report`` (:doc:`night_report`).
+* ``viewer/``: ``triggerkit-viewer`` (:doc:`viewer`).
+
+The folder ``examples/`` of the repository is not part of the package: see :doc:`examples`.

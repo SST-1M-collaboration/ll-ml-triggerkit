@@ -1,14 +1,9 @@
 """Define the deployed TDSCAN trigger chain ONCE, here -- everything else imports it.
 
-This mirrors the sandbox's own ``tdscan_chain.py``: one ``build_chain(...)``
-that every other script (show / train / stats) calls, so the architecture and
-its pinned weights live in exactly one place instead of being copy-pasted (and
-silently drifting) across ``show_tdscan_chain.py``, ``train_tdscan.py`` and
-``stats_tdscan.py``.
-
-    sandbox                            triggerkit (here)
-    ----------------------------------------------------------------
-    tdscan_chain.build_chain(...)   -> TDSCANBody(...).build(chain)
+One ``build_chain(...)`` that every other script (show / train / stats) calls, so the
+architecture and its pinned weights live in exactly one place instead of being copy-pasted
+(and silently drifting) across ``show_tdscan_chain.py``, ``train_tdscan.py`` and
+``stats_tdscan.py``. It is ``TDSCANBody(...).build(chain)`` with the deployed settings.
 
 The defaults below are the currently deployed chain: eps_xy=1, eps_t=2, float
 TDSCAN math (no inner quantize_step), no score-quantizer front-end, power-of-2
@@ -18,8 +13,7 @@ one-off experiment without touching this file -- e.g. a script comparing the
 edges_func=generate_lin_space_edges`` explicitly (see stats_report.py's
 ``CONFIG_TDSCAN_INQ4_P2`` for that variant's weights).
 
-Run this file directly to just build the chain and print it, exactly like the
-sandbox's own ``if __name__ == "__main__"`` block:
+Run this file directly to just build the chain and print it:
 
     python examples/tdscan_chain.py GAMMA_GLOB [NSB_GLOB]
 """

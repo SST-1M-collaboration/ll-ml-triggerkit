@@ -3,8 +3,7 @@
 After training, score every filter once on a held-out set the early-stopping
 split never saw and rank by the metric that matters -- gamma efficiency at the
 target NSB rate -- with a bootstrap stability tiebreak. Also keeps the older
-history-based picker for reference. Split out of the sandbox's ``train_utils.py``;
-behaviour unchanged.
+history-based picker for reference.
 
 "Held-out" is true for the GAMMAS only (the files given here). The NSB is the chain's own NSB file (``chain.simtel_nsb_path``, its first events), the one the
 training read too, with other pixel rolls: the threshold at the target rate is set on NSB events the model saw. Give the chain a NSB no training read for a

@@ -1,20 +1,18 @@
 """``TDSCANBody``: the fixed, deployed TDSCAN trigger chain as a pluggable body.
 
-This reproduces ``tdscan_chain._add_branch`` / ``build_chain`` from the research
-sandbox exactly, including every stage the sandbox could build:
+It builds the deployed chain, with every optional stage::
 
     [fadc?] -> [subtract?] -> [score_quantizer?] -> tdscan -> [digital_sum?]
             -> camera-wide max-pool -> trainable threshold
 
 A multi-branch OR trigger is built when ``branches`` is given. The ``fadc``
-front-end is shared by all branches (built once before the branch point), exactly
-like the sandbox's shared front-end.
+front-end is shared by all branches (built once before the branch point).
 
 The chain itself is *fixed* -- unlike the CNN, its shape does not change between
 experiments -- so it is a concrete body rather than something declared as a
-layer list. Knobs mirror the sandbox's ``build_chain`` arguments.
+layer list. Its knobs are the arguments of the stages.
 
-Naming note: the sandbox stage is called ``shift`` but it *subtracts* a scalar
+Naming note: the stage is called ``shift`` internally but it *subtracts* a scalar
 (there is no bit-shift), which is misleading on an FPGA -- so the body exposes it
 as ``subtract_*``. It still maps onto the ``shift`` stage internally.
 """
@@ -57,7 +55,7 @@ class TDSCANBody(TriggerBody):
         Optional score-quantizer front-end (built when ``edges_func`` is given
         and the range/bits are non-trivial).
     subtract_value : float or None
-        Scalar subtracted before TDSCAN (the sandbox ``shift``). ``None`` -> no
+        Scalar subtracted before TDSCAN (the ``shift`` stage). ``None`` -> no
         subtract stage. Also sets the TDSCAN ``pad_value`` to ``-subtract_value``.
     subtract_quantize_step : dict or None
         Fixed-point spec for the subtract stage, keys ``input`` /
@@ -158,7 +156,7 @@ class TDSCANBody(TriggerBody):
         std_penalty_lambda, std_penalty_target,
     ):
         """Add one branch from the current cursor; return (tdscan, threshold)."""
-        # Subtract front-end (the sandbox "shift" stage -- it subtracts a scalar).
+        # Subtract front-end (the "shift" stage -- it subtracts a scalar).
         if subtract_value is not None:
             chain.add_stage(
                 "shift", value=subtract_value,
@@ -197,7 +195,7 @@ class TDSCANBody(TriggerBody):
                 f"Expected a flat array of {tdscan_layer.K * tdscan_layer.L} values "
                 f"(L={tdscan_layer.L} time steps x K={tdscan_layer.K} spatial neighbors).")
 
-        # Optional digital-sum stage after TDSCAN (sandbox _add_branch position).
+        # Optional digital-sum stage after TDSCAN (after TDSCAN).
         if digital_sum_mode is not None:
             chain.add_stage("digital_sum", mode=digital_sum_mode)
 

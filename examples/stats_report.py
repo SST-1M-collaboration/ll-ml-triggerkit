@@ -1,14 +1,13 @@
 """Generate an SST-1M trigger statistics report -- on triggerkit.
 
-Port of the sandbox's ``main_stat_sst1m_tf_v3.py``. It reproduces the report in
-``simu_sst1m_tel2_nsb_med_report/`` (report.md + combined plots): rate-vs-threshold,
+Writes the report (``report.md`` + combined plots): rate-vs-threshold,
 gamma efficiency vs NSB rate, effective area, per-npe / per-energy efficiency, etc.
 
 The report step reads the per-event statistics HDF5 files produced by the stat
 scripts -- it does NOT touch raw simtel data or TensorFlow. So the pipeline is:
 
-    1. examples/stats_patch7.py --condition medium GAMMA NSB         # writes .h5
-    2. examples/stats_tdscan.py --condition medium GAMMA NSB         # writes .h5
+    1. examples/stats_patch7.py        # no argument: edit its SIMULATIONS / FOLDS blocks; writes .h5
+    2. examples/stats_tdscan.py        # the same
     3. examples/stats_report.py simu_sst1m_tel2_patch7 simu_sst1m_tel2_tdscan  # this script
 
 A "config" is an ordered list of ``(stage_name, params)`` tuples describing a

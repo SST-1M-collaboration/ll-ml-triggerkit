@@ -1,9 +1,6 @@
 import os
 import sys
 import warnings
-import time
-import csv
-import pickle
 import signal
 import multiprocessing as mp
 import numpy as np
@@ -15,14 +12,10 @@ from ctapipe.visualization import CameraDisplay
 from ctapipe.instrument import CameraGeometry
 
 import tensorflow as tf
-import keras
 
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
-from matplotlib.colors import Normalize
-from matplotlib.patches import Ellipse
 
-from astropy import units as u
 
 # import the different trigger stages
 from triggerkit.Stages.DigitalSum import DigitalSum, DigitalSumChannelList
@@ -126,6 +119,25 @@ def _verify_model_reloads(model_path, ckpt_path=None):
 
 
 class TriggerChain:
+  """A trigger chain: stages added one after the other on the waveform of the camera, compiled into one Keras model, then trained, calibrated and measured.
+
+  A chain is built in this order::
+
+      chain = TriggerChain(gamma_files, nsb_files)
+      chain.add_stage("fadc")                                  # raw pixels -> the 432 patches, 8 bit
+      chain.add_stage("tdscan", eps_xy=1, eps_t=2)
+      chain.add_stage("global_max_pooling_2d")                 # the largest score of the camera
+      threshold = chain.add_stage("threshold", init_tau=8.1)
+      chain.compile_chain()                                    # or compile_chain(model_path=...) to reload a saved model
+
+  and used with :meth:`train_chain`, :meth:`find_threshold_for_target_rate`, :meth:`compute_statistics` and :meth:`show_trigger_chain`.
+  :func:`triggerkit.models.base.build_chain` builds such a chain from a model body (the TDSCAN, a CNN) in one call.
+
+  Attributes worth knowing: ``model`` (the Keras model, after :meth:`compile_chain`), ``geom`` (the camera geometry of the files), ``num_pixels``, ``num_samples``
+  (what the model takes), ``file_num_samples`` (what the files hold), ``sampling_rate_hz`` (250 MHz) and ``window_size`` (the duration of ``num_samples``, in seconds).
+  Only the SST-1M camera (DigiCam) is supported.
+  """
+
   def __init__(self, simtel_path, simtel_nsb_path=None, num_samples=None, datacube_samples=None):
     """``simtel_path`` / ``simtel_nsb_path``: a path or a list/tuple of paths (``str`` or
     ``pathlib.Path``). Both are stored as lists of ``str``; the NSB list may be empty.
@@ -232,6 +244,33 @@ class TriggerChain:
     return (wf, ped) if self._baseline_connected else wf
 
   def add_stage(self, stage_name, **kwargs):
+    """Add one stage after the last one and return its layer (for the three plain Keras stages, the output tensor).
+
+    ``stage_name`` and the keywords it reads (any other keyword is ignored):
+
+    ``"fadc"``
+        pedestal subtraction, sum of the 3 pixels of each patch, clip to 0-255. It makes the pedestal a second input of the model.
+    ``"digital_sum"``
+        the sums over the neighbours of each patch; ``mode`` (default ``"patch7"``), ``threshold_flower``.
+    ``"tdscan"``
+        the TDSCAN; ``eps_xy`` (rings of neighbours, default 1), ``eps_t`` (samples on each side, default 1), ``filters``, ``share_neighbors``, ``initializer``,
+        ``quantize_step``, ``overflow_mode``, ``quantization_mode``, ``rescale_shift``, ``pad_value``, ``fake_quant_accumulators`` and the penalties
+        ``mean_penalty_lambda`` / ``mean_penalty_target`` / ``std_penalty_lambda`` / ``std_penalty_target``. ``quantize``, ``word_bits`` and ``frac_bits`` are refused.
+    ``"score_quantizer"``
+        ``edges``: the bin edges of the quantizer.
+    ``"shift"``
+        ``value`` (or ``shift``), ``quantize_step``, ``overflow_mode``, ``quantization_mode``.
+    ``"moving_average"``
+        ``window_size`` (default 3 samples).
+    ``"threshold"``
+        the trainable threshold; ``init_tau`` (default 10), ``temp``, ``binary_output`` (also ``binary`` or ``hard``), ``comparison`` (default ``"gt"``), ``inclusive``.
+    ``"global_max_pooling_2d"``, ``"rescaling"`` (``scale``, default 1/255), ``"train_softmax_pooling_2d"`` (``beta``, ``reduce_channels``)
+        the Keras layers of those names.
+    ``"or_merge"``
+        ``branches``: at least two branch outputs, merged by a logical OR (see :meth:`branch_point`).
+
+    ``"dbscan"`` raises ``NotImplementedError``; an unknown name raises ``ValueError``.
+    """
     if stage_name == "digital_sum":
         mode = kwargs.get('mode', 'patch7')
         threshold_flower = kwargs.get('threshold_flower', None)
@@ -374,6 +413,15 @@ class TriggerChain:
                     model_path:str=None,
                     trust_legacy_history:bool=False
                     ):
+    """Make ``self.model`` from the stages added so far and compile it, or reload a saved model.
+
+    ``model_path``: when the file exists, the model is LOADED from it (the stages added before are not used) together with its training history
+    (``<name>_history.json`` next to it), and nothing else is done; when it does not exist, the model is built from the stages.
+    ``trust_legacy_history``: also read an old ``_history.npy`` (a pickle: loading it can run code, so it is ignored by default).
+
+    ``loss``: default a binary cross-entropy, on a probability when the chain ends with a threshold or an OR, on a logit otherwise.
+    ``optimizer``: default Adam with a learning rate of 1e-3. The metrics are the gamma recall and the accuracy.
+    """
     self.model_path = model_path
     if self.model_path is not None and os.path.exists(self.model_path):
         print(f"Loading model from {self.model_path}...")
@@ -482,6 +530,9 @@ class TriggerChain:
 
   def compile_chain_autoencoder(self, optimizer=None, loss=None, metrics=None):
     # ensure model exists
+    """Compile the chain for a reconstruction instead of a trigger decision: the model is built from the stages if it does not exist yet, the loss defaults to
+    :class:`~triggerkit.training.losses.ReconstructionMSE` and the metric to :class:`~triggerkit.training.losses.ReconstructionMSEMetric`. See :meth:`train_chain_autoencoder`.
+    """
     if not hasattr(self, "model") or self.model is None:
         if not self._baseline_connected:
             self.model = tf.keras.Model(
@@ -517,6 +568,7 @@ class TriggerChain:
     )
 
   def plot_train_history(self):
+    """Show the curves of the training history of ``self.model`` (the loss and the other logged values, with their validation curve when there is one), in a window."""
     if self.model is None:
         print("Model is not trained yet.")
         return
@@ -588,6 +640,22 @@ class TriggerChain:
     ):
 
     # check the folder exist
+    """Train ``self.model`` (after :meth:`compile_chain`) and save it. Returns the Keras ``History`` (``None`` if the training was interrupted before the end of ``fit``).
+
+    ``dataset``: a :class:`~triggerkit.data.dataset.TriggerDataset`. It decides everything about the data (files, split, caps, n_pe cuts, weighting, rotations), and the
+    arguments ``batch_size`` to ``load_ram`` below are then NOT used. Without it, a default dataset is made from the files of the chain with those arguments
+    (seed 1337): ``batch_size``, ``percent_validation``, ``n_pe_min_train`` / ``n_pe_max_train`` / ``n_pe_min_val`` / ``n_pe_max_val`` (the gammas kept),
+    ``tel_id_only``, ``max_gamma_samples_*`` / ``max_nsb_samples_*`` (caps per split) and ``load_ram``.
+
+    With ``TriggerDataset(npe_weighting=...)`` the label given to the loss is ``features["npe_channels"]``, ``(B, 4)``: use a weighted loss.
+
+    ``epochs``, ``callbacks`` (yours; the chain adds its own: a weights checkpoint per epoch, the TDSCAN controller, a gradient logger), ``verbose``.
+    ``count_samples``: print the number of gammas and NSB of each split before training; it reads the whole dataset once more.
+
+    Written in ``output_folder``, under names made of ``base_name`` and the stages of the chain: ``..._weights_only.weights.h5`` after every epoch,
+    ``..._model.keras`` at the end (checked to load again) and ``..._history.json``. Ctrl+C stops after the current epoch; the full model is then NOT saved,
+    the weights of the last epoch are.
+    """
     if not os.path.exists(output_folder):
         os.makedirs(output_folder)
 
@@ -810,6 +878,9 @@ class TriggerChain:
         callbacks=None
     ):
     # check the folder exist
+    """Train the chain to reproduce the true image of each event (photoelectrons per pixel of the input; zeros for the NSB) instead of a label, after
+    :meth:`compile_chain_autoencoder`. The arguments are those of :meth:`train_chain`, without ``dataset``, ``verbose`` and ``count_samples``: the files of the chain are read directly.
+    """
     if not os.path.exists(output_folder):
         os.makedirs(output_folder)
 
@@ -1482,7 +1553,6 @@ class TriggerChain:
         # types, e.g. gamma + NSB and protons, both without a condition, write different rows: allowed.)
         seen_sources = {}
         for key in group_order:
-            files_of = dict(key)
             read = [p for p in PARTICLES if any(p in e for _, _, e in groups[key])]
             for condition in {f.condition for f, _, _ in groups[key]}:
                 for p in read:
@@ -2230,6 +2300,7 @@ class TriggerChain:
 
 
   def get_layer(self, layer_name):
+    """The layer of ``self.model`` with that name (``model.get_layer``)."""
     return self.model.get_layer(layer_name)
   
   def search_event(
@@ -2243,6 +2314,13 @@ class TriggerChain:
     rangenpe2=None, # in case we search for an event captured by two 2 different telescopes
     skip_first_n_events=-1):
     
+    """The first event of the gamma files that matches the criteria, as the lists the readers give, one entry per telescope:
+    ``(r0, r1, dl0, dl1, true_image, pedestal, stats)``; every element is ``None`` when no event matches.
+
+    ``event_id`` / ``event_index``: the event with that id, or at that position in its file. ``minnpe``, ``maxnpe``, ``energy_range=(low, high)`` and
+    ``rangenpe=(low, high)`` (photoelectrons, bounds included): at least one telescope of the event must pass them all. With ``rangenpe`` AND ``rangenpe2``,
+    one telescope must be in the first range and ANOTHER one in the second. ``skip_first_n_events``: skip that many matching events first.
+    """
     cpt_skipped = 0
     simtel_files = (
         [self.simtel_path]
@@ -2363,6 +2441,18 @@ class TriggerChain:
     telescope_id_overrides=None
 ):
     
+    """Draw one event after every stage of the chain, one camera map per stage and per telescope, animated over the samples.
+
+    The event is chosen as in :meth:`search_event` (``event_id``, ``event_index``, ``minnpe``, ``maxnpe``, ``rangenpe``, ``rangenpe2``, ``skip_first_n_events``).
+    ``time_roll``: shift the raw waveform by that many samples before the chain; the samples left empty repeat the edge sample (not a circular roll).
+
+    ``generate_image_gif=False`` opens a window (it needs a display). ``True`` writes ``trigger_chain_event_<id>_<stages>.gif`` and a folder of one PNG per
+    sample in the current directory instead.
+
+    Layout: ``cmap``, ``dpi``, ``transpose_layout`` (stages in rows instead of columns), ``hex_size_scale`` (size of the hexagons, > 0),
+    ``stage_name_overrides`` (``{stage: title}``), ``hide_stages`` (a stage name or a list), ``hide_range_axis``, ``show_trigger_status`` (say on each stage
+    whether it fired), ``show_distrib`` (add the histogram of the values of each map), ``telescope_id_overrides`` (the telescope numbers to print).
+    """
     wf_list_telescope, wf_r1_list_telescope, dl0_list_telescope, dl1_list_telescope, true_image_list_telescope, pedestal_per_sample_list_telescope, stat_event = self.search_event(
         event_id=event_id,
         event_index=event_index,
@@ -2830,6 +2920,12 @@ class TriggerChain:
         n_events=1
         ):
 
+    """Draw the data levels of one or several events as stored in the files, like :meth:`show_trigger_chain` but without the chain: R0, R1, DL0, DL1 and the true image.
+
+    The events are chosen as in :meth:`search_event`; ``n_events`` draws that many matching events in a row (1 when ``event_id`` or ``event_index`` is given).
+    ``stages_to_show``: a name or a list among ``"r0"``, ``"r1"``, ``"dl0"``, ``"dl1"``, ``"true_image"`` (default: all).
+    ``generate_image_gif=True`` writes ``<base_name>_event_<id>.gif`` and a folder of frames in ``folder`` instead of opening a window.
+    """
     def _render_single_event(
         wf_r0_list_telescope,
         wf_r1_list_telescope,
@@ -2848,23 +2944,13 @@ class TriggerChain:
                 f"energy={stats['energy']:.2f} TeV"
             )
 
-        # if the number of pixels is 432 R0 alpha, else R0
-        if True:
-            stage_specs_all = [
-                ("r0", wf_r0_list_telescope, "R0", "ADC counts"),
-                ("r1", wf_r1_list_telescope, "R1", "photoelectrons"),
-                ("dl0", dl0_list_telescope, "DL0", "photoelectrons"),
-                ("dl1", dl1_list_telescope, "DL1", "photoelectrons"),
-                ("true_image", true_image_list_telescope, "True Image", "photoelectrons"),
-            ]
-        else:
-            stage_specs_all = [
-                ("r0", wf_r0_list_telescope, "R0 Alpha", "ADC counts"),
-                ("r1", wf_r1_list_telescope, "R1 Alpha", "photoelectrons"),
-                ("dl0", dl0_list_telescope, "DL0 Alpha", "photoelectrons"),
-                ("dl1", dl1_list_telescope, "DL1 Alpha", "photoelectrons"),
-                ("true_image", true_image_list_telescope, "True Image Alpha", "photoelectrons"),
-            ]
+        stage_specs_all = [
+            ("r0", wf_r0_list_telescope, "R0", "ADC counts"),
+            ("r1", wf_r1_list_telescope, "R1", "photoelectrons"),
+            ("dl0", dl0_list_telescope, "DL0", "photoelectrons"),
+            ("dl1", dl1_list_telescope, "DL1", "photoelectrons"),
+            ("true_image", true_image_list_telescope, "True Image", "photoelectrons"),
+        ]
 
         if stages_to_show is None:
             stage_specs = stage_specs_all
@@ -3093,10 +3179,12 @@ class TriggerChain:
 
         events_rendered += 1
   def generate_chain_signature(self):
+    """The names of the stages of the model joined by ``_``: what the output file names are made of."""
     stages_name = "_".join([layer.stage_name() for layer in self.model.layers if hasattr(layer, "stage_name")])
     return stages_name
 
   def generate_chain_list(self):
+    """The chain as a list of ``(stage type, parameters)``, one per stage: what a statistics file stores to say which chain it measured."""
     trigger_chain_info = []
     for layer in self.model.layers:
         if hasattr(layer, "stage_type") and hasattr(layer, "get_params"):
@@ -3104,6 +3192,9 @@ class TriggerChain:
     return trigger_chain_info
     
   def generate_output_filename(self, folder, base_name="gamma", suffix="stats.h5"):
+    """``<folder>/<base_name>_stats_<stages>_<suffix>`` (the folder is created). When the name would exceed what a file system accepts, the stages are replaced
+    by a hash of them, the same for every suffix.
+    """
     folder = folder or "."                       # folder="" (the default of compute_statistics) is the current directory; os.makedirs("") raises
     if not os.path.exists(folder):
         os.makedirs(folder)
@@ -3123,6 +3214,9 @@ class TriggerChain:
     return os.path.join(folder, file_name)
     
   def plotDistribution(self, type_data='energy', dataset='gamma', bins=50, show=False):
+    """Histogram of the energy (``type_data="energy"``) or of the photoelectrons (``"n_pe"``) of the events of the gamma or NSB files (``dataset="gamma"`` or
+    ``"nsb"``), saved as ``<dataset>_distribution_<type_data>.png`` in the current directory; ``show=True`` also opens a window. It reads all the files.
+    """
     event_stat_list = []
     if dataset == 'gamma':
         simtel_files = ([self.simtel_path] if isinstance(self.simtel_path, str) else self.simtel_path)

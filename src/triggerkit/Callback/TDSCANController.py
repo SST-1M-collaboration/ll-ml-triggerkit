@@ -1,8 +1,6 @@
 import tensorflow as tf
 from triggerkit.Stages.TDSCAN import TDSCAN
-from triggerkit.Stages.TrainableThreshold import TrainableThreshold
 # imp
-import sys
 
 class TDSCANController(tf.keras.callbacks.Callback):
     def __init__(self, tdscan_layer: TDSCAN, model: tf.keras.Model, print_weights: bool = False):

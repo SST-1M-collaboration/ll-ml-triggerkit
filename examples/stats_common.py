@@ -1,6 +1,7 @@
-"""Command line and cross-validation folds shared by the stats_*.py examples.
+"""Command line and cross-validation folds of ``stats_hexcnn.py`` (``stats_patch7.py`` and ``stats_tdscan.py`` take no argument: their files and folds are
+blocks to edit at the top of each script).
 
-Every stats script takes the same arguments::
+The arguments::
 
     --condition NAME GAMMA_GLOB NSB_GLOB   (repeat for several NSB conditions)
     --output FOLDER                         where the statistics HDF5 is written

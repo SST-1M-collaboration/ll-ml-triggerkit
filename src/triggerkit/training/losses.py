@@ -2,7 +2,7 @@
 
 Threshold-invariant pairwise-AUC (Wilcoxon-Mann-Whitney) losses, single- and
 multi-filter, plus the differentiable soft-OR that lets several branches train
-jointly. Split out of the sandbox's ``train_utils.py``; behaviour unchanged.
+jointly.
 """
 
 import tensorflow as tf

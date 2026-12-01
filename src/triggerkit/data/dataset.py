@@ -177,6 +177,11 @@ class TriggerDataset:
     nsb_roll : bool
         Give each NSB window a random circular rotation of its pixel index (the default, as ``train_chain`` always did): it multiplies a triggerless NSB and
         blurs its pedestal. ``False`` for a NSB a trigger fired on, whose fluctuation sits where that trigger looked: a rotation would move it away from there.
+    event_feature_keys : tuple of str
+        The per-event truth values put in ``features`` (default ``DEFAULT_EVENT_FEATURE_KEYS``: ``n_pe``, ``ev_time``, ``energy``, ``azimuth``, ``altitude``, ``h_first_int``, ``xmax``,
+        ``xcore``, ``ycore``; -1 where a file does not have one). ``npe_weighting`` needs ``"n_pe"`` among them unless ``split="board"``.
+    opener_cls : class
+        The class that opens and reads a file (default :class:`~triggerkit.FileIO.AsyncFileOpener.AsyncFileOpenerProcess`: each file is read in its own process).
     seed : int
     """
 

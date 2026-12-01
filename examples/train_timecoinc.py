@@ -7,7 +7,7 @@ exactly the mechanism that lets it be written here, as a plain user script,
 with no library PR. triggerkit only supplies the generic pieces (TriggerDataset,
 build_chain, training helpers) that any architecture would use.
 
-Reference to reproduce -- the same architecture in the research sandbox, same
+Reference to reproduce -- the same architecture in the earlier research code (not part of this package), same
 data, no auxiliary target: **+0.0179 AUC over TDSCAN** (two seeds: +0.0168,
 +0.0190), i.e. an absolute AUC around 0.713 against TDSCAN's 0.696.
 
@@ -98,7 +98,7 @@ def main():
     )
 
     # EarlyStopping with patience > epochs never actually stops early; it only
-    # triggers restore_best_weights at the end. The sandbox reference (0.7126)
+    # triggers restore_best_weights at the end. The reference run (0.7126)
     # uses this -- without it the delivered model is whatever the LAST epoch
     # happened to land on, not the best one (memory: +0.006 for free on the
     # baseline model, same trick).

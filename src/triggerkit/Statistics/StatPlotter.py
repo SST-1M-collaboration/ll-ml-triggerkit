@@ -1,33 +1,28 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-"""
-StatPlotter (HDF5 only)
+"""Plots and reports from statistics files (format ``stats_v2``, written by ``compute_statistics``; see :mod:`triggerkit.Statistics.stats_file`).
 
-HDF5 expectations (your current writer output):
-- file attrs (examples):
-  - trigger_chain_json : JSON string like [["baselinesubstractor", {}], ["digital_sum", {"threshold_flower": 322, "mode": "triplet"}]]
-  - trigger_rate_hz    : float
-  - window_sec         : float (seconds per NSB window)
-  - num_events_gamma   : int
-  - num_events_nsb     : int
-  - nsb_trig           : int (number of triggered nsb events)
-  - gamma_n_pe_min/max : floats (optional)
-- datasets (two supported layouts):
+A chain is named by a *config*: a list of ``(stage name, parameters)``, one per stage, for instance
+``[("digital_sum", {"threshold_flower": 2229, "mode": "patch7"})]``. :class:`StatPlotter` reads the statistics files of one or several folders and finds, for a
+config, the file whose stored chain has the same stages with the SAME parameters: every parameter the file stores must be in the config with the same value
+(only ``id``, ``ring_weights`` and ``kernel_weights`` may be left out). In a report, a config that names no file is listed as skipped (the reference config must name one). A ``"uuid"``
+parameter in a config pins one run instead (:meth:`StatPlotter.pinned_uuid`).
 
-Layout A (recommended, produced by the writer we discussed):
-  /events/label        (0=nsb, 1=gamma)   OPTIONAL but strongly recommended
-  /events/event_id     OPTIONAL
-  /events/n_pe         metric dataset
-  /events/energy       optional metric dataset
-  /events/n_clusters   OR /events/triggered
+The files store no threshold and no rate. A plot reads a chain at the threshold you choose, with one of two arguments (not both):
 
-Layout B:
-  /gamma/n_pe, /gamma/n_clusters (or triggered), ...
-  /nsb/n_pe,   /nsb/n_clusters   (or triggered), ...
+* ``target_rate_hz``: the threshold that gives this NSB rate, found from the NSB scores of the file;
+* ``score_threshold``: this threshold.
 
-Effective-area plotting supports analytic thrown-event expectations for
-CORSIKA/sim_telarray style gamma productions.
+With neither, a chain is read at the threshold it was described with (the one of its stored chain). A chain that stored no score cannot be read at another
+threshold: the decisions stored in the file are used, with a warning.
+
+Two ways to draw:
+
+* the report, :meth:`StatPlotter.generateReport`: every figure, a Markdown file, and optionally a PDF and an HTML page (see the documentation page "Reports");
+* one figure: ``init_plot(...)``, ``add_plot(config)`` for every chain, then ``showPlot(plot_type=...)``.
+
+numpy, h5py and matplotlib only (no TensorFlow).
 """
 
 from __future__ import annotations
@@ -42,7 +37,6 @@ import numpy as np
 import matplotlib.ticker
 import matplotlib.pyplot as plt
 from matplotlib import colors
-from scipy.stats import norm
 
 from triggerkit.Statistics.H5StatsWriter import GATED_OUT_SCORE, PARTICLE_CODES
 from triggerkit.Statistics.stats_file import StatsFile
@@ -99,7 +93,7 @@ def _as_str(x: Any) -> str:
 
 def compute_efficiency_wilson(xaxis_list, trigger_list,binning):
     """
-    Compute efficiency vs energy with Wilson interval errors.
+    Compute the efficiency per bin of ``xaxis_list`` with Wilson interval errors (68 %, the default of ``wilson``).
 
     Parameters
     ----------
@@ -107,17 +101,12 @@ def compute_efficiency_wilson(xaxis_list, trigger_list,binning):
         X axis to slice on.
     trigger_list : array-like (bool)
         Trigger flag per event (True = triggered).
-    n_bins : int
-        Number of logarithmic bins.
-    conf : float
-        Confidence level (default 0.68 ≈ 1σ).
+    binning : np.ndarray
+        Bin edges; the bin centres are their geometric means (logarithmic bins).
 
     Returns
     -------
-    bin_centers : np.ndarray
-    efficiency : np.ndarray
-    err_low : np.ndarray
-    err_high : np.ndarray
+    dict with ``bin_centers``, ``binning``, ``efficiency``, ``err_low`` and ``err_high`` (one value per bin; NaN for an empty bin).
     """
 
     # --- bins ---
@@ -158,11 +147,11 @@ def compute_efficiency_wilson(xaxis_list, trigger_list,binning):
 
 def compute_ratio_with_errors(model_base, model):
     """
-    Compute ratio of efficiencies with error propagation.
+    Compute the ratio of efficiencies ``model`` / ``model_base`` with error propagation.
 
     Parameters
     ----------
-    model1, model2 : dict
+    model_base, model : dict
         Must contain:
         - "bin_centers"
         - "efficiency"
@@ -223,6 +212,25 @@ def compute_ratio_with_errors(model_base, model):
 
 
 class StatPlotter:
+    """The statistics files of one or several folders, and the plots that compare the chains they hold (see the module docstring).
+
+    Parameters
+    ----------
+    base_reference_config : config
+        The chain every ratio is taken against, and whose events give the default ranges of the plots. ``ValueError`` when no file of the folders holds it.
+    stat_folder : str or list of str
+        Folder(s) of the statistics files (``*.h5``, ``*.hdf5``). A file that cannot be read is skipped with a message.
+    allow_h5 : bool
+        ``False`` reads no file (the reference config is then not found).
+    float_atol, float_rtol : float
+        Tolerances used to compare the numbers of a config with those stored in a file.
+    fold : str or None
+        The fold every plot reads (a file holds several: rotations, NSB conditions, ...). ``None``: all the folds together.
+        ``add_plot(..., fold=...)`` overrides it for one curve.
+    style : "report" or "paper"
+        ``"paper"``: figures for a publication (no title, white background, one-column size, fonts embedded in the PDF).
+    """
+
     def __init__(
         self,
         base_reference_config: ConfigType = [("digital_sum", {"threshold_flower": 2229, "mode": "patch7"})],
@@ -619,6 +627,11 @@ class StatPlotter:
         return None
 
     def get_results(self, to_find_config: ConfigType) -> Optional[Dict[str, Any]]:
+        """What is known about the statistics file of a config (a dict: its path, chain, event counts, ...), or ``None`` when no file holds that chain.
+
+        A config pinned by a ``"uuid"`` is looked up by it alone (at least 8 characters; ``ValueError`` when several files match). Otherwise the first file whose
+        chain matches is used, with a warning when other files match too.
+        """
         result_config = None
         matching_files: List[str] = []
         pinned = self.pinned_uuid(to_find_config)
@@ -1109,6 +1122,10 @@ class StatPlotter:
         compare_score_threshold: Optional[float] = None,
     ) -> Dict[str, np.ndarray]:
         # streaming path (HDF5)
+        """Efficiency of a chain divided by the efficiency of the reference chain, per bin of the current metric (``n_pe`` or ``energy``, logarithmic bins), with errors:
+        the dict of :func:`compute_ratio_with_errors`. ``to_compare_result`` is what :meth:`get_results` returns; the ``base_*`` arguments choose the threshold of the
+        reference chain, the ``compare_*`` ones the threshold of the other.
+        """
         if self.x_range is None:
             lo, hi = self._get_default_range(self.base_config_result, self.metrics, kind=self._report_kind)
         else:
@@ -1207,6 +1224,9 @@ class StatPlotter:
         target_rate_hz: Optional[float] = None,
         score_threshold: Optional[float] = None,
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Efficiency of a chain per bin of the current metric: ``(bin centres, efficiency, errors)``, the errors as ``(2, n)`` = lower and upper Wilson errors.
+        ``to_compare_result`` is what :meth:`get_results` returns. ``target_rate_hz`` / ``score_threshold``: the threshold the chain is read at (see the module docstring).
+        """
         stats = self._compute_efficiency_absolute_stats(
             to_compare_result,
             target_rate_hz=target_rate_hz,
@@ -1221,6 +1241,9 @@ class StatPlotter:
 
     def compute_ratio_nsb_gamma(self, n_event_NSB: int, n_event_gamma: int, window_size_ns: float = 75e-9) -> float:
         # legacy heuristic
+        """Old heuristic, kept for scripts that call it: the ratio of a "gamma time" (0.5 s per gamma event) to the NSB time simulated (``n_event_NSB`` windows of
+        ``window_size_ns``, which is in SECONDS despite its name).
+        """
         time_simulated_nsb = n_event_NSB * window_size_ns
         time_simulated_gamma = n_event_gamma * 0.5
         if time_simulated_nsb == 0:
@@ -1228,6 +1251,7 @@ class StatPlotter:
         return time_simulated_gamma / time_simulated_nsb
 
     def retrieve_nsb_trigged_from_trigger_rate(self, trigger_rate_hz: Union[float, Tuple[float, float]], num_events: int, ws: float = 75e-9) -> float:
+        """The number of NSB windows that fire for a rate: ``trigger_rate_hz x ws x num_events`` (``ws``: the duration of a window, in seconds)."""
         if isinstance(trigger_rate_hz, tuple):
             trigger_rate_hz = trigger_rate_hz[0]
         return float(trigger_rate_hz) * float(ws) * float(num_events)
@@ -1267,7 +1291,8 @@ class StatPlotter:
         """
         Generic init that stores plot options (but does not render anything yet).
 
-        Typical usage:
+        Typical usage::
+
             plotter.init_plot(title="My plot", metrics="energy", x_range=(0.2, 50), y_range=(0, 1), bins=50)
             plotter.add_plot(cfg1)
             plotter.add_plot(cfg2)
@@ -1298,7 +1323,8 @@ class StatPlotter:
         Any extra kwargs are stored and passed to the underlying addPlotXXX method
         when you call showPlot(plot_type=...).
 
-        Examples:
+        Examples::
+
             plotter.add_plot(cfg, label="threshold 300")
             plotter.add_plot(cfg, mul_trig_rate=1000.0)  # for ratio plots
             plotter.add_plot(cfg)  # for effective-area or count plots
@@ -1517,6 +1543,7 @@ class StatPlotter:
 
     # Convenience alias (snake_case):
     def show_plot(self, *args, **kwargs):
+        """Alias of :meth:`showPlot`."""
         return self.showPlot(*args, **kwargs)
 
     def showTriggerRateVsThreshold(
@@ -1526,6 +1553,7 @@ class StatPlotter:
         location: str = "outside bottom",
         **plot_kwargs,
     ):
+        """:meth:`showPlot` with ``plot_type="trigger_rate_vs_threshold"``: the NSB rate against the threshold, for the chains queued with :meth:`add_plot`."""
         return self.showPlot(
             filename=filename,
             show=show,
@@ -1535,6 +1563,7 @@ class StatPlotter:
         )
 
     def show_trigger_rate_vs_threshold(self, *args, **kwargs):
+        """Alias of :meth:`showTriggerRateVsThreshold`."""
         return self.showTriggerRateVsThreshold(*args, **kwargs)
 
     def showEfficiencyVsTriggerRate(
@@ -1544,6 +1573,7 @@ class StatPlotter:
         location: str = "best",
         **plot_kwargs,
     ):
+        """:meth:`showPlot` with ``plot_type="efficiency_vs_trigger_rate"``: the gamma efficiency against the NSB rate, for the chains queued with :meth:`add_plot`."""
         return self.showPlot(
             filename=filename,
             show=show,
@@ -1553,6 +1583,7 @@ class StatPlotter:
         )
 
     def show_efficiency_vs_trigger_rate(self, *args, **kwargs):
+        """Alias of :meth:`showEfficiencyVsTriggerRate`."""
         return self.showEfficiencyVsTriggerRate(*args, **kwargs)
 
     def _report_config_label(self, config: ConfigType, index: Optional[int] = None) -> str:
@@ -3741,6 +3772,7 @@ class StatPlotter:
             self._apply_fold_override()   # back to the constructor's fold
 
     def generate_report(self, *args, **kwargs):
+        """Alias of :meth:`generateReport`."""
         return self.generateReport(*args, **kwargs)
 
     def _render_report_pdf(
@@ -4310,6 +4342,9 @@ class StatPlotter:
                         x_range=None, y_range=None, bins: int = 50,
                         target_rate_hz: Optional[float] = None,
                         score_threshold: Optional[float] = None):
+        """Start the figure "efficiency against a metric": ``metrics`` is ``"n_pe"`` or ``"energy"`` (logarithmic axis), ``bins`` the number of bins, ``x_range`` /
+        ``y_range`` the axes. Add the chains with :meth:`addPlotAbsolute`, finish with :meth:`showPlot`. ``target_rate_hz`` / ``score_threshold``: the threshold the chain is read at (see the module docstring).
+        """
         self._reset_custom_legend_state()
         self.x_range = x_range
         self.metrics = self._normalize_metric_name(metrics)
@@ -4360,6 +4395,9 @@ class StatPlotter:
                       x_range=None, y_range=None, nbins: int = 50,
                       target_rate_hz: Optional[float] = None,
                       score_threshold: Optional[float] = None):
+        """Start the figure "efficiency divided by the efficiency of the reference chain, against a metric" (``"n_pe"`` or ``"energy"``). Add the chains with
+        :meth:`addPlotRatio`, finish with :meth:`showPlot`. ``target_rate_hz`` / ``score_threshold``: the threshold the chain is read at (see the module docstring). They apply to the reference chain, and to a chain added without its own.
+        """
         self._reset_custom_legend_state()
         self.metrics = self._normalize_metric_name(metrics)
         self.x_range = x_range
@@ -4424,6 +4462,9 @@ class StatPlotter:
         target_rate_hz: Optional[float] = None,
         score_threshold: Optional[float] = None,
     ):
+        """Add the efficiency of a chain to the figure started by :meth:`initPlotAbsolute`, with Wilson error bars. The legend gives ``label`` (default: the
+        config), the NSB rate (multiplied by ``mul_trig_rate`` in the default label) and the AUC. ``target_rate_hz`` / ``score_threshold``: the threshold the chain is read at (see the module docstring). Default: those of the figure.
+        """
         to_compare_result = self.get_results(to_compare_config)
         if to_compare_result is None:
             print("Configuration to compare not found.")
@@ -4439,7 +4480,6 @@ class StatPlotter:
         binning = stats["binning"]
         eff = stats["efficiency"]
         eff_err = np.vstack([stats["err_low"], stats["err_high"]])
-        all_h = stats["all_h"]
         trigger_strategy = stats["trigger_strategy"]
 
         auc = self._config_roc_auc(to_compare_result)
@@ -4477,6 +4517,7 @@ class StatPlotter:
         target_rate_hz: Optional[float] = None,
         score_threshold: Optional[float] = None,
     ):
+        """Add the efficiency ratio of a chain to the figure started by :meth:`initPlotRatio`. ``target_rate_hz`` / ``score_threshold``: the threshold the chain is read at (see the module docstring). Default: those of the figure."""
         to_compare_result = self.get_results(to_compare_config)
         if to_compare_result is None:
             print("Configuration to compare not found.")
@@ -4532,6 +4573,7 @@ class StatPlotter:
         )
 
     def addPlotRatioPerfect(self, label: str = "Perfect Efficiency"):
+        """Add the line ratio = 1 to a ratio figure."""
         if self.x_range is None:
             lo, hi = self._get_default_range(self.base_config_result, self.metrics, kind=self._report_kind)
         else:
@@ -4542,6 +4584,7 @@ class StatPlotter:
         plt.plot(centers, ratio, marker="o", label=label)
 
     def addPlotAbsolutePerfect(self, label: str = "Perfect Efficiency"):
+        """Add the line of a perfect efficiency to an efficiency figure."""
         if self.x_range is None:
             lo, hi = self._get_default_range(self.base_config_result, self.metrics, kind=self._report_kind)
         else:
@@ -4635,6 +4678,7 @@ class StatPlotter:
         to_compare_trigger_rate: Union[float, Tuple[float, float]],
         threshold_override: Optional[float] = None,
     ) -> str:
+        """The legend text of a chain: its config (with ``threshold_override`` as its threshold, when given) followed by its NSB rate."""
         if isinstance(to_compare_trigger_rate, tuple):
             to_compare_trigger_rate = to_compare_trigger_rate[0]
 
@@ -4676,20 +4720,22 @@ class StatPlotter:
         )
 
     def add_all_plots(self, metrics: str = "n_pe", x_range: Tuple[float, float] = (1, 250)):
+        """Add the efficiency ratio of EVERY statistics file of the folders to the current ratio figure. ``metrics`` and ``x_range`` are not used."""
         for _, result in self.all_results:
             cfg = result.get("trigger_chain")
             if cfg:
                 self.addPlotRatio(to_compare_config=cfg, label=None)
 
     def resetPlot(self):
+        """Clear the current matplotlib figure."""
         plt.clf()
-
-    def get_event_to_compare(self, config_trig: ConfigType, config_notrig: ConfigType, n_pe_range: Tuple[float, float] = (50, 150)):
-        raise NotImplementedError("get_event_to_compare required legacy PKL stats; PKL support has been removed.")
 
     # sanitycheck funciton
     # will check if all configs contains the same number of events simulated and the same distribution of n_pe
     def sanity_check_configs(self, configs: List[ConfigType], n_pe_bins: int = 50):
+        """``True`` when the chains can be compared: their files hold the same number of events and the same distribution of n_pe (``n_pe_bins`` logarithmic bins,
+        5 % tolerance) as the first one. A difference is printed. ``ValueError`` when the first config has no file.
+        """
         n_events_list = []
         n_pe_hist_list = []
         if not configs:
@@ -4756,7 +4802,8 @@ class StatPlotter:
         - New behavior: if plot_type is provided, it will render the queued configs (from init_plot/add_plot)
           as the requested plot_type before saving/showing.
 
-        Examples:
+        Examples::
+
             plotter.init_plot(title="Absolute Efficiency", metrics="energy", x_range=(0.2, 50), bins=50)
             plotter.add_plot(cfg1)
             plotter.add_plot(cfg2)
@@ -4843,6 +4890,7 @@ class StatPlotter:
         target_rate_hz: Optional[float] = None,
         score_threshold: Optional[float] = None,
     ):
+        """Histogram of the photoelectrons of the gammas of a chain (default: the reference), all events and triggered ones, in a window. ``target_rate_hz`` / ``score_threshold``: the threshold the chain is read at (see the module docstring)."""
         if to_compare_config is None:
             r = self.base_config_result
             title_config = self.base_reference_config
@@ -4916,6 +4964,7 @@ class StatPlotter:
         target_rate_hz: Optional[float] = None,
         score_threshold: Optional[float] = None,
     ):
+        """Histogram of the energy of the gammas of a chain (default: the reference), all events and triggered ones, in a window. ``target_rate_hz`` / ``score_threshold``: the threshold the chain is read at (see the module docstring)."""
         if to_compare_config is None:
             r = self.base_config_result
             title_config = self.base_reference_config
@@ -4987,6 +5036,9 @@ class StatPlotter:
         target_rate_hz: float,
         to_compare_config: Optional[ConfigType] = None,
     ) -> Tuple[Optional[float], float]:
+        """``(threshold, NSB rate in Hz)``: the threshold of a chain (default: the reference) that gives ``target_rate_hz``, and the rate it really gives (the scores are
+        discrete). The threshold is ``None`` for a chain that stored no score.
+        """
         if to_compare_config is None:
             result = self.base_config_result
         else:
@@ -5043,6 +5095,10 @@ class StatPlotter:
         metric_bins: Optional[Iterable[float]] = None,
         max_points: Optional[int] = 4_000,
     ) -> Dict[str, Any]:
+        """The gamma efficiency against the NSB rate of a chain (default: the reference), as numbers: a dict with ``thresholds``, ``rates_hz``, ``efficiency``
+        (all gammas), and ``curves``, one per bin of ``metric`` (``"energy"`` or ``"n_pe"``, edges ``metric_bins``) with its ``bin_range``, ``bin_label``,
+        ``total`` and ``efficiency``. ``max_points`` thins the thresholds. ``ValueError`` for a chain that stored no score.
+        """
         if to_compare_config is None:
             result = self.base_config_result
         else:
@@ -5111,6 +5167,7 @@ class StatPlotter:
         }
 
     def get_efficiency_vs_trigger_rate_curves(self, *args, **kwargs):
+        """Alias of :meth:`getEfficiencyVsTriggerRateCurves`."""
         return self.getEfficiencyVsTriggerRateCurves(*args, **kwargs)
 
     def _get_result_trigger_rate_curve(self, result: Dict[str, Any]) -> Tuple[np.ndarray, np.ndarray]:
@@ -5130,6 +5187,7 @@ class StatPlotter:
         self,
         to_compare_config: Optional[ConfigType] = None,
     ) -> Tuple[np.ndarray, np.ndarray]:
+        """``(thresholds, NSB rates in Hz)`` of a chain (default: the reference), from its NSB scores. ``ValueError`` for a chain that stored no score."""
         if to_compare_config is None:
             result = self.base_config_result
         else:
@@ -5201,6 +5259,9 @@ class StatPlotter:
         target_rate_hz: Optional[float] = None,
         max_points: Optional[int] = 4_000,
     ):
+        """Start the figure "gamma efficiency against the NSB trigger rate" (logarithmic rate axis), one curve per bin of ``metric`` (``"energy"`` or ``"n_pe"``,
+        edges ``metric_bins``). Add the chains with :meth:`addPlotEfficiencyVsTriggerRate`.
+        """
         self._reset_custom_legend_state()
         self.metrics = self._normalize_metric_name(metric)
         self.target_rate_hz = target_rate_hz
@@ -5232,6 +5293,9 @@ class StatPlotter:
         max_points: Optional[int] = 4_000,
         draw_target_rate_line: bool = True,
     ):
+        """Add a chain to the figure started by :meth:`initPlotEfficiencyVsTriggerRate`. ``draw_target_rate_line`` marks ``target_rate_hz`` with a vertical line.
+        A chain that stored no score is skipped with a message.
+        """
         result = self.get_results(to_compare_config)
         if result is None:
             print("Config not found")
@@ -5322,6 +5386,7 @@ class StatPlotter:
         x_range: Optional[Tuple[float, float]] = None,
         y_range: Optional[Tuple[float, float]] = None,
     ):
+        """Start the figure "NSB trigger rate against the threshold" (logarithmic rate axis). Add the chains with :meth:`addPlotTriggerRateVsThreshold`."""
         self._reset_custom_legend_state()
         plt.figure(figsize=self._figsize((10, 6)))
         plt.title(title or "NSB Trigger Rate vs Threshold")
@@ -5343,6 +5408,9 @@ class StatPlotter:
         draw_target_rate_line: bool = True,
         draw_target_threshold_line: bool = True,
     ):
+        """Add a chain to the figure started by :meth:`initPlotTriggerRateVsThreshold`. With ``target_rate_hz``, ``draw_target_rate_line`` marks the rate and
+        ``draw_target_threshold_line`` the threshold that gives it. A chain that stored no score is skipped with a message.
+        """
         result = self.get_results(to_compare_config)
         if result is None:
             print("Config not found")
@@ -5402,6 +5470,9 @@ class StatPlotter:
         x_range: Optional[Tuple[float, float]] = None,
         y_range: Optional[Tuple[float, float]] = None,
     ):
+        """Start the figure "NSB trigger rate against the threshold divided by the largest threshold of each curve": for chains whose thresholds have different scales.
+        Add the chains with :meth:`addPlotTriggerRateVsThresholdNormalized`.
+        """
         self._reset_custom_legend_state()
         plt.figure(figsize=self._figsize((10, 6)))
         plt.title(title or "NSB Trigger Rate vs Threshold (per-curve normalized)")
@@ -5558,6 +5629,7 @@ class StatPlotter:
         filename: Optional[str] = None,
         show: bool = True,
     ):
+        """The whole figure "gamma efficiency against the NSB rate" for ONE chain (default: the reference), saved to ``filename`` and/or shown."""
         if to_compare_config is None:
             result = self.base_config_result
             title_config = self.base_reference_config
@@ -5609,6 +5681,7 @@ class StatPlotter:
             plt.show()
 
     def plot_efficiency_vs_trigger_rate(self, *args, **kwargs):
+        """Alias of :meth:`plotEfficiencyVsTriggerRate`."""
         return self.plotEfficiencyVsTriggerRate(*args, **kwargs)
 
     def plotTriggerRateVsThreshold(
@@ -5622,6 +5695,7 @@ class StatPlotter:
         show: bool = True,
         location: str = "outside bottom",
     ):
+        """The whole figure "NSB rate against the threshold" for ONE chain (default: the reference), saved to ``filename`` and/or shown."""
         if to_compare_config is None:
             result = self.base_config_result
             title_config = self.base_reference_config
@@ -5695,6 +5769,7 @@ class StatPlotter:
             plt.show()
 
     def plot_trigger_rate_vs_threshold(self, *args, **kwargs):
+        """Alias of :meth:`plotTriggerRateVsThreshold`."""
         return self.plotTriggerRateVsThreshold(*args, **kwargs)
 
     def plotScoreDistribution(
@@ -5705,6 +5780,9 @@ class StatPlotter:
         target_rate_hz: Optional[float] = None,
         score_threshold: Optional[float] = None,
     ):
+        """Histograms of the score of the gammas and of the NSB of a chain (default: the reference), before its threshold; the events an upstream trigger dropped
+        are left out. ``target_rate_hz`` / ``score_threshold`` only choose the threshold written in the title.
+        """
         if to_compare_config is None:
             result = self.base_config_result
             title_config = self.base_reference_config
@@ -5776,6 +5854,7 @@ class StatPlotter:
 
     # show the difference relation between the energy distribution and the n_pe distribution for the base configuration (av envent can be high energy but low n_pe or vice versa, because it can be far from the telescope or close to the edge of the camera, etc)
     def plotEnergyVsNpeBase(self, energy_bins: int = 50, n_pe_bins: int = 50, energy_range: Optional[Tuple[float, float]] = None, n_pe_range: Optional[Tuple[float, float]] = None):
+        """Two-dimensional histogram of the gammas of the reference chain, energy against photoelectrons (both logarithmic), in a window."""
         r = self.base_config_result
         if r is None:
             print("Base configuration not found.")
@@ -5938,6 +6017,9 @@ class StatPlotter:
         target_rate_hz: Optional[float] = None,
         score_threshold: Optional[float] = None,
     ):
+        """Start the figure "events per energy bin": the gammas of the reference chain, all and triggered, and optionally the power law the simulation threw
+        (``show_expected_powerlaw``, ``expected_N`` showers of slope ``expected_slope``). Add the chains with :meth:`addPlotEffectiveAreaCounts`.
+        """
         self._reset_custom_legend_state()
         self.target_rate_hz = target_rate_hz
         self.score_threshold = score_threshold
@@ -6082,6 +6164,7 @@ class StatPlotter:
         target_rate_hz: Optional[float] = None,
         score_threshold: Optional[float] = None,
     ):
+        """Add the triggered events per energy bin of a chain to the figure started by :meth:`initPlotEffectiveAreaCounts` (``RuntimeError`` without it)."""
         to_compare_result = self.get_results(to_compare_config)
         if to_compare_result is None:
             print("Configuration to compare not found.")

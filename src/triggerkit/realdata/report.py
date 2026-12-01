@@ -1,5 +1,7 @@
 """``triggerkit-night-report``: the files of an acquisition -> ``report.pdf`` and its figures.
 
+Usage::
+
     triggerkit-night-report FILES_OR_FOLDER [FILES_OR_FOLDER ...] --output OUT [--aux AUX_FOLDER] [--jobs N]
 
 * ``--aux``: the folder with ``DigicamSlowControl<n>_<date>_*.fits`` (thresholds set on the camera at each time) and ``DIGICAM<n>_<date>_*.fits`` (camera trigger counter, for the DAQ factor).
@@ -47,6 +49,8 @@ def run(inputs, output, aux=None, jobs=6, log=print):
     log(f"{len(paths)} files, camera {camera}, {date}; slow control: {sc_path}; camera log: {camlog_path}")
     caches = reader.process_all(paths, os.path.join(output, "cache"), jobs, log)
     A = period.load(caches, sc_path)
+    if not len(A["utc"]):
+        raise ValueError("the files hold no event: nothing to report")
     camera_log = reader.read_camera_log(camlog_path) if camlog_path else None
     pair, allpairs = period.operating_pair(A)
     nsb = None
@@ -89,7 +93,7 @@ def run(inputs, output, aux=None, jobs=6, log=print):
         figs += [("evolution", figures.evolution(A, d, camera_log, nsb, d["utc"])), ("fits_roc", figures.fits_roc(F, d)), ("noise_physics_fit", figures.noise_physics(F, d)), ("fits_roc_normalised", figures.fits_roc(F, d, True)),
                  ("fits_roc_normalised_linear", figures.fits_roc(F, d, True, True)), ("roc_total_minus_fp", figures.roc_difference(F, d)),
                  ("patch7_vs_tdscan", figures.overview(x, d)), ("patch7_vs_tdscan_2", figures.overview2(x, d)), ("flag_check", figures.flag_check(x, d))]
-        xe = period.equalise(x, d["thr"]["td"])
+        xe = period.equalise(x)
         picks = period.profile_picks(x, d["thr"]["p7"], d["thr"]["td"])
         log(f"reading the traces of {sum(len(v) for v in picks.values())} events for the trigger profile")
         traces = reader.extract_all(paths, picks, jobs, log)

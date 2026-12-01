@@ -77,7 +77,8 @@ Other knobs
 
 ``split="board"``
    the trigger runs on 3 FPGA boards: the label becomes one 0/1 per board, shape ``(B, 3)``. A board is positive when the event is a gamma (or a ``positive_types`` event, label 1) and
-   the true p.e. summed over the board's own patches reaches ``board_n_pe_min``.
+   the true p.e. summed over the board's own patches reaches ``board_n_pe_min``. With ``npe_weighting`` the n_pe of the weighting is that of the board too. The split of the camera, the shared grid and
+   the weighting per board are explained, with figures, in :doc:`boards`.
 ``gamma_rotations=(0, 120, 240)``
    each training gamma gets one of these rotations at random, redrawn at every pass (the camera is 3-fold symmetric). It is a pixel permutation of the waveform, the pedestal, ``true_image``, ``peak_time`` and ``true_signal`` (432 patches, or the 1296 pixels of a raw r0). The NSB and the other showers are not turned, except on a :doc:`real_noise` (every row is turned). The validation is not turned. The truth features ``azimuth``, ``xcore`` and ``ycore`` are not turned (``triggerkit-convert --rotations`` and ``triggerkit-merge --rotations`` turn the truth when they write a file).
 ``gated_by``

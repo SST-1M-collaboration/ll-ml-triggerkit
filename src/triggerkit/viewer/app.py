@@ -7,7 +7,10 @@ usage:  triggerkit-viewer [file.simtel.gz]      (or  python -m triggerkit.viewer
 """
 import os, sys, subprocess, traceback
 import numpy as np
-import pyqtgraph as pg
+try:
+    import pyqtgraph as pg
+except ModuleNotFoundError as error:
+    raise ModuleNotFoundError("the viewer needs pyqtgraph and PyQt5: install them with `pip install 'll-ml-triggerkit[viewer]'` (or `poetry install -E viewer`)") from error
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 from scipy.spatial import cKDTree
 from triggerkit.viewer import core, shower

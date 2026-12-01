@@ -34,8 +34,8 @@ absolute arrival time is a leak in simulated data (readout window positioned
 by the trigger), the dispersion feature is shift-invariant and immune.
 
 ``share_neighbors="ring"`` takes the body from ~17.9k weights to ~3.5k for a
-cost inside the seed-to-seed spread in the sandbox -- NOT yet confirmed stable
-in this port, see the ring-sweep results.
+cost inside the seed-to-seed spread of earlier runs -- NOT yet confirmed stable,
+see the ring-sweep results.
 """
 
 import numpy as np

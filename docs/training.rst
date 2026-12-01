@@ -22,11 +22,75 @@ Which events are learned from
    no NSB). ``watch_max`` caps the events read per source: a statistic that divides by the simulated total must scale it by the same fraction. A type the
    training also reads (``"gamma"``, or a type of ``train_on``) is watched on its validation files only.
 
-The :class:`~triggerkit.training.ParticleRates` callback prints, every epoch, what the model does with each type at the cut that keeps a given fraction of the NSB::
+The :class:`~triggerkit.training.particle_rates.ParticleRates` callback prints, every epoch, what the model does with each type at the cut that keeps a given fraction of the NSB::
 
    PARTICLES epoch=3 cut=-8.123 nsb=0.0100 gamma=0.3612 proton=0.0214 muon=0.4033
 
 and logs ``val_<type>_at_nsb``.
+
+Rejecting the protons and catching the muons, in a range of n_pe
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The options above together, with a binary cross-entropy. The protons are negatives, the muons positives, and only the showers with 50 to 200 p.e. push the model up
+(``n_cut`` / ``n_max`` give the metrics the same range):
+
+.. code-block:: python
+
+   import tensorflow as tf
+   from triggerkit.data import Simulation, TriggerDataset
+   from triggerkit.data.simulation import PARTICLES
+   from triggerkit.training import NpeWeighting, ParticleRates, bce_target_and_weight, eval_targets
+   from triggerkit.training.exact_metrics import ExactMetrics
+
+   def in_range(n_pe):                                             # a window: "ramp" and "hard" have no upper end
+       return tf.cast(tf.logical_and(n_pe >= 50.0, n_pe <= 200.0), tf.float32)
+
+   sim = Simulation(gamma=gamma_files, proton=proton_files, muon=muon_files, nsb=nsb_files)
+   dataset = TriggerDataset(sim, batch_size=64, tel_id_only=1,
+                            train_on=("gamma", "nsb", "proton", "muon"),
+                            negative_weights={"proton": 1.0},       # a proton counts as much as a NSB event; 0: read, not learned from
+                            positive_types=("muon",),               # label 1, like the gammas
+                            npe_weighting=NpeWeighting(50, 200, shape=in_range, below="ignore", n_cut=50, n_max=200))
+   raw_train, raw_val = dataset.train_val_datasets()
+
+   def pack(features, label):                                      # what the loss reads: [target, weight] per event
+       target, weight = bce_target_and_weight(features["npe_channels"])
+       return features["waveform"], {"trigger": tf.stack([target, weight], axis=-1)}
+
+   def weighted_bce(y_true, y_pred):                               # the model gives a logit, (B, 1), under the name "trigger"
+       target, weight = y_true[..., 0], y_true[..., 1]
+       bce = tf.nn.sigmoid_cross_entropy_with_logits(labels=target, logits=y_pred[..., 0])
+       return tf.math.divide_no_nan(tf.reduce_sum(weight * bce), tf.reduce_sum(weight))
+
+   def pack_eval(features, label):                                 # ExactMetrics: hard label and "in the range", the protons left out of the negatives
+       keep = features["particle"] != PARTICLES["proton"]
+       return (tf.boolean_mask(features["waveform"], keep),
+               {name: tf.boolean_mask(value, keep) for name, value in eval_targets(features["npe_channels"]).items()})
+
+   def pack_particles(features, label):                            # ParticleRates: the type of every event
+       return features["waveform"], {"particle": features["particle"]}
+
+   model.compile(optimizer="adam", loss={"trigger": weighted_bce})
+   model.fit(raw_train.map(pack), validation_data=raw_val.map(pack), epochs=30,
+             callbacks=[ExactMetrics(raw_train.map(pack_eval), raw_val.map(pack_eval)), ParticleRates(raw_val.map(pack_particles))])
+
+What each event weighs in that loss: a gamma or a muon of the range, target 1 and weight 1; outside the range, weight 0 (it does not count in the loss: the model is free; its label stays 1 for the metrics); a NSB event, target 0 and
+weight 1; a proton, target 0 and its ``negative_weights``. ``examples/train_realnoise.py`` is this recipe as a script that runs, on real noise merged on the fly (:doc:`real_noise`). For a model that decides board by board (the n_pe of a shower is then counted
+on the patches each FPGA board owns) see :doc:`boards` and ``examples/train_hexcnn_boards_npe.py``.
+
+Exact metrics per epoch
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Keras' ``AUC(from_logits=True)`` bins the sigmoid of the logit between 0 and 1; the logits of a trigger are very negative, almost every event falls in the first bin and the metric says
+little. The :class:`~triggerkit.training.exact_metrics.ExactMetrics` callback scores a fixed number of batches of the training stream and of the validation set once per epoch and prints the exact
+AUC and ``eff1``, the efficiency on the positives at the cut that keeps 1 % of the negatives::
+
+   EXACT epoch=3 train_auc=0.7551 train_eff1=0.3840 val_auc=0.7569 val_eff1=0.3900 train_zone_auc=... train_zone_eff1=... val_zone_auc=... val_zone_eff1=... train_n=19200 val_n=19200
+
+The ``zone`` values count only the positives in the n_pe zone of the ``NpeWeighting`` (against all the negatives): the numbers to follow for a model trained on a range. Its datasets give
+``(inputs, targets)`` with the HARD label under the name of the model output and, optionally, ``in_zone``: :func:`~triggerkit.training.npe_weighting.eval_targets` builds both from
+``features["npe_channels"]``. The values go to ``logs`` as ``<split>_exact_auc``, ``<split>_exact_eff1``, ``<split>_exact_zone_auc`` and ``<split>_exact_zone_eff1``. It is imported from
+``triggerkit.training.exact_metrics`` (``triggerkit.training`` does not re-export it).
 
 .. note::
    Efficiencies are *triggered / simulated*. Nothing weights the types by their natural flux, so no rate of protons or muons in Hz follows from them.

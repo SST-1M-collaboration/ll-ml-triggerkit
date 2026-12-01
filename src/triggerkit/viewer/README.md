@@ -30,7 +30,7 @@ Requires the `viewer` extra of triggerkit (`pyqtgraph`, `PyQt5`, `eventio`; scip
   means the event was written with that telescope's data, not a re-evaluation of any threshold.
 - **Export**: PNG snapshot, mp4 of the camera view, cinematic 3D mp4 (shower, light arrival, then the camera in slow motion; uses the 3D view options chosen in the tab; its camera part still has 3 panels, without patch7).
 
-## Sample files (`~/Desktop/sim_telarray_viewer/sample/`, 488 MB, copied 2026-11-09; NOT part of the package)
+## Sample files (488 MB, copied 2026-11-09; NOT part of the package: ask for them or use your own simtel files)
 Open with `triggerkit-viewer <file>` (or the Open button). All 82 samples, 1296 pixels, NSB medium (NSBmed4), tel 1 and 2.
 - `gamma_200_800E3GeV_20_20deg_ATM53_200000...simtel.gz` (145 MB, 1773 triggered events) from calculus `/data/work/novotnyv/simulations/gammas_for_trigger/NSB_med4_82bins/gammas/`.
 - `proton_400_1300E3GeV_20_20deg_ATM53_300012...simtel.gz` (336 MB, 4100 triggered events), same tree, `protons/` (the smallest of the 200 files). Indexing takes about 23 s (measured 2026-11-09).
@@ -60,7 +60,7 @@ Open with `triggerkit-viewer <file>` (or the Open button). All 82 samples, 1296 
   centre/neighbours (0.5,-0.0078125), (-0.5,-0.03125), (-0.5,-0.125), (0.5,0.0625), (0.5,0.25)), thresholds 8.109374 (50 kHz) and
   6.999999 (500 kHz), strict `>`. Baseline: the monitoring pedestal of the file (`pedestal / n_ped_slices`, as `convert_to_hdf5.py`)
   with floor, or the median of the event (option). No shaping filter. The score is the same computation as triggerkit's TensorFlow TDSCAN chain (validated 2026-11-09: identical scores on 325 events, see
-  `python-reference/validate_viewer_tdscan.py`), with the deployed ring weights (the power-of-2 rounding that `stats_tdscan.py`, the HLS core and the default of sst1mpipe's `TriggerTDSCANEmulator` all use; `tdscan_chain.RING_WEIGHTS`
+  `validate_viewer_tdscan.py` of the research repository), with the deployed ring weights (the power-of-2 rounding that `stats_tdscan.py`, the HLS core and the default of sst1mpipe's `TriggerTDSCANEmulator` all use; `tdscan_chain.RING_WEIGHTS`
   is the older float version, with its own threshold). Checked on real recorded FPGA traces (2026-11-09, files 0012 TDSCAN and 0001 patch7 of the 2026-10-26 session, 11 982 events each): the same decision as the FPGA on every event, the largest value identical to the sst1mpipe emulator's (`python-reference/validate_vs_fpga.py`). That is the decision chain fed with the traces the FPGA recorded; the FADC from the raw pixels is a separate step (identical to the recorded traces at sample 6 only). Files simulated with patch7 trigger do not contain the TDSCAN output.
 - **patch7** is recomputed offline too: sum over the 7 R0alpha triplets (fewer at the camera edge), strict `>`
   threshold 222 (50 kHz) / 198 (500 kHz), the `dsum_threshold` of the simulated productions (real nights use other values, e.g. 350).

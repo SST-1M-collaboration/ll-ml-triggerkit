@@ -38,11 +38,7 @@ class TemporalMovingAverage(tf.keras.layers.Layer):
 
     def build(self, input_shape):
         # input_shape: (B, N, T) or (B, N, T, C)
-        if len(input_shape) == 3:
-            channels = 1
-        elif len(input_shape) == 4:
-            channels = int(input_shape[-1])
-        else:
+        if len(input_shape) not in (3, 4):
             raise ValueError("TemporalMovingAverage expects rank 3 or 4 inputs")
 
         dtype = tf.as_dtype(self.compute_dtype or tf.keras.backend.floatx())

@@ -1,5 +1,7 @@
 """Real SST-1M (DigiCam) file ``SST1M2_YYYYMMDD_NNNN.fits.fz`` -> HDF5 that the triggerkit loader reads like a simulated one (432 patches, 8 bit).
 
+Usage::
+
     triggerkit-convert --to-process-file FILE.fits.fz --output-hdf5-file FILE.hdf5 [--max-events N] [--no-emulated] [--waveform r0alpha|r0|both] [--stages] [--stack-stages] [--pedestal-only]
 
 (``triggerkit-convert`` picks this converter for a ``.fits.fz`` file and :mod:`triggerkit.tools.convert_simtel` for a ``.simtel.gz`` one; this module also runs alone: ``PYTHONPATH=/path/to/ll-ml-triggerkit/src python /path/to/ll-ml-triggerkit/src/triggerkit/tools/convert_real.py --to-process-file ...`` or ``python -m triggerkit.tools.convert_real``; by its path it needs that ``PYTHONPATH`` or the package installed, which is the case in the sst1mpipe 0.9.0 environment (Python 3.10), where the package cannot be installed.)
@@ -51,7 +53,7 @@ from collections import namedtuple
 import numpy as np
 
 from triggerkit.FileIO import layout
-from triggerkit.FileIO.layout import PEDESTAL_BIT
+from triggerkit.FileIO.layout import PEDESTAL_BIT  # noqa: F401  (part of this module's interface: convert_real.PEDESTAL_BIT)
 from triggerkit.camera import fadc, sst1m
 from triggerkit.tools import stages_table
 

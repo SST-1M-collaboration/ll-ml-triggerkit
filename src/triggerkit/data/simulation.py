@@ -74,7 +74,8 @@ def copies_of_showers(h5file):
             rotations = len(np.unique(table["rotation"]))
             rows = table.shape[0]
             distinct = len(np.unique(np.stack([table["sim_file"], table["sim_event_id"]], axis=1), axis=0)) if rows else 0
-            passes = max(1, int(round(rows / (rotations * distinct)))) if distinct else 1
+            # looped as soon as a (gamma, orientation) appears twice: MORE rows than orientations x distinct gammas. Rounding the ratio missed a partial pass (1.35 passes read as 1)
+            passes = max(1, int(np.ceil(rows / (rotations * distinct)))) if distinct else 1
             return rotations, passes
     return 1, 1
 

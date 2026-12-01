@@ -1,6 +1,5 @@
 """TDSCAN weight helpers: ring initializer and score-preserving remap.
 
-Split out of the sandbox's ``train_utils.py``; behaviour unchanged.
 """
 
 import numpy as np

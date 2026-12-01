@@ -264,3 +264,42 @@ def test_the_classes_are_mixed_from_the_first_batches_not_in_blocks_of_files(tmp
         labels += list(np.asarray(label).reshape(-1))
     nsb_share = 1.0 - float(np.mean(labels))
     assert len(labels) >= 40 and 0.25 < nsb_share < 0.75, nsb_share              # 8 gamma files and 4 noise files: a file-by-file pick gave long runs of one class
+
+
+def test_a_partial_second_pass_over_the_gammas_is_a_looped_file_too(tmp_path):
+    """2 500 rows of 1 846 gammas (1.35 passes) read as one pass: neither refused nor warned about."""
+    def copies(ids, rotations):
+        path = str(tmp_path / "m.h5")
+        with h5py.File(path, "w") as f:
+            table = np.zeros(len(ids), dtype=[("sim_file", "i4"), ("sim_event_id", "i8"), ("rotation", "i2")])
+            table["sim_event_id"], table["rotation"] = ids, rotations
+            f.create_group("merge/event/telescope")["tel_001"] = table
+        with h5py.File(path, "r") as f:
+            return copies_of_showers(f)
+
+    gammas = np.arange(1846)
+    assert copies(np.r_[gammas, gammas[:654]], 0) == (1, 2)
+    assert copies(gammas, 0) == (1, 1)
+    assert copies(np.repeat(np.arange(30), 3)[:89], np.tile([0, 120, 240], 30)[:89]) == (3, 1)          # --max-events cut the last gamma: not a loop
+    assert copies(np.repeat(np.r_[np.arange(30), np.arange(9)], 3), np.tile([0, 120, 240], 39)) == (3, 2)
+
+
+def test_the_duplicate_check_of_the_merge_is_fast_on_many_files(tmp_path):
+    import time
+    from triggerkit.tools import merge
+
+    files = [str(tmp_path / f"f{i}.simtel.gz") for i in range(3000)]
+    start = time.time()
+    with pytest.raises(ValueError, match="more than once"):
+        merge.merge(files + files[:1], [str(tmp_path / "r.hdf5")], str(tmp_path / "o.hdf5"))
+    assert time.time() - start < 5
+
+
+def test_the_noise_fit_of_the_night_report_refuses_too_few_pedestal_windows():
+    """Fewer pedestal windows than the tail the noise fit covers was an ``IndexError: index -300 is out of bounds``."""
+    from triggerkit.realdata import rates
+
+    rng = np.random.default_rng(0)
+    ped, ev = rng.normal(200, 30, 200), rng.integers(300, 1400, 5000).astype(float)
+    with pytest.raises(ValueError, match="200 pedestal windows, the noise fit needs at least 300"):
+        rates.fit_algorithm("p7", 250, ped, ev, len(ped), 100.0, rates.GRID["p7"])

@@ -58,7 +58,7 @@ def test_dataset_counts_and_daq_factor(tmp_path):
     assert d["n"] == int((x["event_type"] == 8).sum())
     assert 1.5 < d["c"] < 2.5
     assert d["thr"] == dict(p7=pair[0], td=pair[1])
-    y = period.equalise(x, pair[1])
+    y = period.equalise(x)
     assert int(y["p7_fpga"].sum()) >= int(x["td_fpga"].sum())
 
 

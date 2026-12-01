@@ -24,7 +24,7 @@ Each list entry is one of:
 * a Keras ``Layer`` instance -- applied to the current cursor. If it
   exposes ``bind_geometry`` and is not bound yet, the camera geometry is
   supplied first (``ScatterToGrid``, ``ScatterToBoards``, ``MaskCells``);
-* a string naming a stage -- either a :meth:`TriggerChain.add_stage` stage
+* a string naming a stage -- either a :meth:`~triggerkit.TriggerChain.TriggerChain.add_stage` stage
   (``"global_max_pooling_2d"``, ``"threshold"``, ``"rescaling"``, ...) or an
   adapter (``"scatter_to_grid"``, ``"time_mean"``, ``"global_hex_mean"``);
 * a ``(name, kwargs)`` tuple -- the same, with keyword arguments;

@@ -2,6 +2,33 @@
 
 All notable changes to `ll-ml-triggerkit`. The format follows [Keep a Changelog](https://keepachangelog.com/); the version is 0.x: the API can still change between minor versions.
 
+## [0.3.0] - 2026-12-01
+
+### Added
+- `examples/train_realnoise.py`: a training on real noise merged on the fly, with the protons as negatives, the muons as positives, an n_pe range (`NpeWeighting`), `split_nsb`, `ExactMetrics` and `ParticleRates`.
+- `examples/train_hexcnn_boards_npe.py`: the per-board CNN (`split="board"`) with the n_pe window counted per board, protons negative, muons positive, real noise, `ExactMetrics` and `ParticleRates`.
+- Documentation: a page "Training board by board" (`docs/boards.rst`) with three figures (the split of the camera between the boards, the shared 19 x 14 grid, a shower counted per board in an n_pe window), made by `docs/make_board_figures.py`.
+- Documentation: the same recipe as a code block and a section on `ExactMetrics` in `docs/training.rst`; the parameters `event_feature_keys` and `opener_cls` of `TriggerDataset`.
+- Documentation: the API reference shows the full docstring of every class and function (it listed their first line only, and the links of the pages to them led nowhere) and covers `TriggerChain`, `StatPlotter`, `models`, `augment`, `tools`, `realdata`, `Statistics.folds` and `viewer.core` too; a page on the example scripts; a "where to start" table on the first page and in the README; docstrings for `ExactMetrics`, `ParticleRates`, `StatsFile`, and for the classes `TriggerChain` and `StatPlotter` and their public methods that had none (the module docstring of `StatPlotter` described a file layout that is no longer read).
+
+### Fixed
+- A file made with `triggerkit-merge --loop-gammas` with a PARTIAL extra pass over the gammas (fewer than 1.5 passes, e.g. 2 500 events of 1 846 gammas) was read as a single pass: it was neither refused for an efficiency nor warned about. It is now a looped file as soon as a gamma appears twice in an orientation.
+- `triggerkit-merge`: the check for files listed twice was quadratic (21 s for 1 500 files); it is linear.
+- Night report: a clear error when no ROC point can be measured above the camera threshold, or when a rate curve has too few points for its inflection point (an `IndexError` / a division by zero before).
+- Night report: a clear error when the analysed period has fewer than 300 pedestal windows (an `IndexError` before) or when the files hold no event; no division by zero in the DAQ factor of a period without duration.
+- `triggerkit-viewer` without the `viewer` extra says how to install it.
+
+### Removed
+- Unused code: the `default_window_sec` parameter of `read_folds_group` and the `thr_td` parameter of `realdata.period.equalise` (neither was read), `StatPlotter.get_event_to_compare` (it only raised `NotImplementedError`), unused imports and variables.
+
+### Changed
+- `dl1-data-handler` comes from PyPI (`>=0.14.10`, the lock file has 0.14.13) instead of a git tag.
+- `quantizers` is pinned `>=1.2,<2` in the `qat` extra: 2.0.0 removed `get_fixed_quantizer_np`, so a fresh `pip install ".[qat]"` could not import hls4ml (found with an install in an empty venv; the lock file has 1.2.2).
+- `examples/stats_hexcnn_mask.py`: `--data-root` is required (it defaulted to a path of the author's disk).
+- Docstrings and comments no longer refer to the research sandbox the package was extracted from; the stale "run from a folder with `ConfigFile_SST1M/`" lines of five examples are removed (no code read it).
+- Tests: `tests/test_hgq2_boards.py` (the quantized board model builds and a saved copy loads in a new process).
+- CI: undefined names are checked with ruff (the tests that need real files are skipped in CI and could not catch them).
+
 ## [0.2.0] - 2026-11-19
 
 First tagged release. What the library does at this point:

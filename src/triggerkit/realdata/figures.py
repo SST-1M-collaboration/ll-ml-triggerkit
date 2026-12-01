@@ -6,11 +6,11 @@ import numpy as np
 from triggerkit.camera import sst1m
 from triggerkit.FileIO import layout
 from triggerkit.realdata import rates
-from triggerkit.realdata.rates import noise_rate
 
 COLOUR = {"p7": "#2166ac", "td": "#d6604d"}
 NAME = {"p7": "patch7", "td": "TDSCAN"}
 EPOCH = dt.datetime(2000, 1, 1)
+WINDOWS_PER_S = 250e6 / 50        # normalised ROC: FP / 5 MHz = probability that a 50-sample readout window (200 ns at 250 MHz) fires on noise alone
 
 
 def _plt():
@@ -203,7 +203,7 @@ def _draw_roc(ax, F, d, norm=False, lin=False):
         sx, sy = 1.0, 1.0
         if norm:
             lo, hi = lo / common, hi / common
-            sx, sy = 1 / g1, 1 / common
+            sx, sy = 1 / WINDOWS_PER_S, 1 / common
             curve = curve / common
         ax.fill_between(g * sx, lo, hi, color=col, alpha=0.2, lw=0)
         inside = f["roc_measured"]
@@ -222,13 +222,13 @@ def _draw_roc(ax, F, d, norm=False, lin=False):
     if norm:
         dec = FuncFormatter(lambda v, _: f"{v:.6f}".rstrip("0").rstrip("."))
         if lin:
-            ax.set_xlim(0, 1); ax.set_ylim(0, 1.05); ax.plot([0, 1], [0, 1], color="0.6", lw=0.8, ls=":")
+            ax.set_xlim(0, g1 / WINDOWS_PER_S); ax.set_ylim(0, 1.05)
         else:
             bottom = max(0.05, 0.9 * min(ymin))
-            ax.set_xlim(g0 / g1, 1); ax.set_ylim(bottom, 1.05)
-            ax.xaxis.set_major_formatter(dec); ax.xaxis.set_minor_formatter(NullFormatter())
+            ax.set_xlim(g0 / WINDOWS_PER_S, g1 / WINDOWS_PER_S); ax.set_ylim(bottom, 1.05)
             ax.yaxis.set_major_locator(FixedLocator([v for v in np.arange(0.1, 1.01, 0.1) if v >= bottom])); ax.yaxis.set_major_formatter(dec); ax.yaxis.set_minor_formatter(NullFormatter())
-        ax.set_xlabel(f"FP / total NSB rate (total = noise rate at the end of the grid, {g1:.0f} Hz)"); ax.set_ylabel(f"TP / {common:.0f} Hz (the same physics rate for both algorithms)")
+        ax.set_xlabel(f"false positive rate: FP / {WINDOWS_PER_S / 1e6:.0f} MHz (one 50-sample window every 200 ns)")
+        ax.set_ylabel(f"TP / {common:.0f} Hz (same scale for both algorithms)")
         ax.set_title(f"Normalised ROC curve, patch7 and TDSCAN ({_day(d)})", fontsize=10)
     else:
         ax.set_xlim(g0, g1); _plain_log_axis(ax)

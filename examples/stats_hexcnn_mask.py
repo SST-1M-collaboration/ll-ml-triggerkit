@@ -82,7 +82,7 @@ def event_model(trained_path, saved_path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("model_path", metavar="MODEL.keras", help="model saved by examples/train_hexcnn_mask.py")
-    parser.add_argument("--data-root", default=os.path.expanduser("~/Bureau/digicam-tdscan-triggering/simtelFileData"))
+    parser.add_argument("--data-root", required=True, help="folder that holds the files of CONDITIONS below (the folders and the NSB file are named relative to it)")
     parser.add_argument("--output", default="simu_sst1m_hexcnn_mask")
     parser.add_argument("--quick", action="store_true")
     args = parser.parse_args()

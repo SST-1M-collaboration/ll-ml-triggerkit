@@ -92,7 +92,7 @@ Example 2: the TDSCAN
 ---------------------
 
 The deployed TDSCAN: ``score_quantizer`` (4-bit input, 15 edges from 16 to 128) -> ``tdscan`` with power-of-2 ring weights -> maximum. Its stages are built
-by :class:`~triggerkit.models.TDSCANBody`.
+by :class:`~triggerkit.models.tdscan.TDSCANBody`.
 
 .. code-block:: python
 
@@ -127,7 +127,7 @@ Example 3: a trained CNN, alone
 
 The trained model is one ``.keras`` file that ends with a threshold (adapter, hexagonal layers, classifier, threshold; every custom layer is registered
 with Keras), so ``compile_chain(model_path=...)`` rebuilds the exact graph. A model with one output per board must first be made an event trigger: the
-best board's logit (:class:`~triggerkit.models.BoardMax`), then a :class:`~triggerkit.Stages.TrainableThreshold.TrainableThreshold`, saved as another model.
+best board's logit (:class:`~triggerkit.models.layers.BoardMax`), then a ``TrainableThreshold`` (``triggerkit.Stages.TrainableThreshold``), saved as another model.
 
 .. code-block:: python
 

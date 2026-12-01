@@ -523,13 +523,15 @@ docs = ["ipython", "matplotlib", "numpydoc", "sphinx"]
 tests = ["pytest", "pytest-cov", "pytest-xdist"]
 
 [[package]]
-name = "dl1_data_handler"
-version = "0.14.12"
+name = "dl1-data-handler"
+version = "0.14.13"
 description = "A package of utilities for reading, and applying image processing to Cherenkov Telescope Array (CTA) R1/DL0/DL1 data in a standardized format. Created primarily for testing machine learning image analysis techniques on IACT data."
 optional = false
 python-versions = ">=3.12"
-files = []
-develop = false
+files = [
+    {file = "dl1_data_handler-0.14.13-py3-none-any.whl", hash = "sha256:85c0cc2d67c89b20c8b9e2328a0fc500218d4330955180b4f36ff7c39117b910"},
+    {file = "dl1_data_handler-0.14.13.tar.gz", hash = "sha256:09bcb4dfe8c7710b773f0b956b4b1dcb9f783925294b547cfd64410c54ac4cd8"},
+]
 
 [package.dependencies]
 astropy = "*"
@@ -550,12 +552,6 @@ all = ["dl1_data_handler", "matplotlib (>=3.0,<4.0)"]
 dev = ["dl1_data_handler[all,docs,tests]", "setuptools_scm[toml]"]
 docs = ["dl1_data_handler", "sphinx", "sphinx-rtd-theme"]
 tests = ["dl1_data_handler", "filelock", "pytest", "pytest-xdist"]
-
-[package.source]
-type = "git"
-url = "https://github.com/cta-observatory/dl1-data-handler.git"
-reference = "v0.14.12"
-resolved_reference = "3f60226d998faef9c6b86bda9dbe51973530eaae"
 
 [[package]]
 name = "docutils"
@@ -3841,11 +3837,11 @@ cffi = ["cffi (>=1.17,<2.0)", "cffi (>=2.0.0b)"]
 
 [extras]
 hexcnn = ["keras-hexagdly"]
-qat = ["hgq2", "hls4ml", "keras-hexagdly"]
+qat = ["hgq2", "hls4ml", "keras-hexagdly", "quantizers"]
 real = ["protozfits"]
 viewer = ["PyQt5", "pyqtgraph"]
 
 [metadata]
 lock-version = "2.0"
 python-versions = ">=3.12,<3.14"
-content-hash = "7058d7a1187318364086f1eb09b52b59ccbdf95dd81ef1c42fa90523cfa3f77b"
+content-hash = "a798cab4ee1c3898516ed7d0699947da6b36930a72e017ac04b650f9da15b4d3"

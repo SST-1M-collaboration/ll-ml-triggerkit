@@ -1,5 +1,7 @@
 """One command for both kinds of input: ``triggerkit-convert`` looks at the file and runs the right converter.
 
+Usage::
+
     triggerkit-convert --to-process-file FILE --output-hdf5-file FILE.hdf5 [options]      (``triggerkit-convert --help`` lists them)
     triggerkit-convert --to-process-list LIST --output-dir DIR [options]                  # instead of the two above: one DIR/<name>.hdf5 per file of LIST (mixing the two forms is an error)
 

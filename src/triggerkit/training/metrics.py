@@ -1,8 +1,7 @@
 """Pairwise-AUC training metrics (single- and multi-filter).
 
 Hard AUC = fraction of (gamma, NSB) pairs correctly ranked, computed on raw
-pre-threshold scores at any scale (ties counted as 0.5). Split out of the
-sandbox's ``train_utils.py``; behaviour unchanged.
+pre-threshold scores at any scale (ties counted as 0.5).
 """
 
 import tensorflow as tf

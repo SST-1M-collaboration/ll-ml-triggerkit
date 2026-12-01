@@ -2,7 +2,7 @@
 
 A layer-for-layer port of ``train_hex_cnn.build_adapter`` +
 ``build_hex3d_backbone``, expressed as a
-:class:`~triggerkit.models.sequential.SequentialBody` layer list:
+:class:`~triggerkit.models.sequential.SequentialBody` layer list::
 
     scatter_to_grid
     -> [pad+Conv3D(5,1,1) s2 + ReLU] x1

@@ -152,3 +152,6 @@ Things to keep in mind
 
 Not covered: the gain of the simulated telescope is assumed to be the one of the camera (nothing is rescaled), as in :doc:`merge`; the pairs are drawn with replacement, so with a small
 pool the same noise meets many gammas.
+
+A complete training script on real noise (protons as negatives, muons as positives, a range of n_pe, the noise files split between training and validation, the metrics per epoch):
+``examples/train_realnoise.py``; the recipe is explained in :doc:`training`.

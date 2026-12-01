@@ -31,6 +31,10 @@ jobs:
         env:
           CUDA_VISIBLE_DEVICES: ""
         run: python -m pytest -q --deselect tests/test_viewer_app.py
+      - name: undefined names (the tests that need real files are skipped here: this catches a name error in the code they cover)
+        run: |
+          python -m pip install ruff
+          ruff check src --select F821,F822,F823 --no-cache
 
   docs:
     name: documentation build

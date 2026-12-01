@@ -46,7 +46,7 @@ def fold_aucs(stats: "StatsFile") -> List[Tuple[float, float]]:
     return out
 
 
-def read_folds_group(h5_path: str, wilson_level: float = 0.68, default_window_sec: float = 75e-9,
+def read_folds_group(h5_path: str, wilson_level: float = 0.68,
                      threshold: Optional[float] = None) -> Optional[List[Dict[str, Any]]]:
     """The per-fold summary of one stats file, one dict per fold.
 
