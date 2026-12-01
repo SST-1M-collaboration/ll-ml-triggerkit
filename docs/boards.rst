@@ -107,7 +107,7 @@ The other settings
 
 All are arguments of ``TriggerDataset`` unless said otherwise.
 
-``split="board"``: the label is ``(B, 3)`` instead of ``(B,)`` and ``features["true_image"]`` is added (the files need ``--true-signal``, see :doc:`conversion`). A weighting then reads the p.e. of each
+``split="board"``: the label is ``(B, 3)`` instead of ``(B,)`` and ``features["true_image"]`` is added (written by the conversion of any simulation, with or without ``--true-signal``: :doc:`conversion`). A weighting then reads the p.e. of each
 board instead of the event's ``n_pe``::
 
     TriggerDataset(sim)                      # label (B,),   weighting on features["n_pe"]
@@ -434,7 +434,10 @@ The code of ``examples/train_hexcnn_boards_npe.py`` without its docstring (how t
 Things to keep in mind
 ----------------------
 
-* Only files converted with ``--true-signal`` can be merged on real noise, and ``true_image`` must be in them (:doc:`conversion`).
+* The gammas are merged on real noise from one of two kinds of file (:doc:`real_noise`): an ordinary simulation (with its noise) converted with ``--true-signal``, read with
+  ``RealNoise(noise, signal="true-signal")``, which is what the example script does; or a simulation WITHOUT NSB or electronic noise converted with ``--waveform r0``, read with
+  ``RealNoise(noise, signal="r0")``. For the second, change ``signal="true-signal"`` to ``signal="r0"`` in ``make_dataset``. In both cases ``true_image`` (the p.e. of each patch, for the board
+  counts) is in the file as long as it is a simulation, whichever way it was converted.
 * Counting p.e. per board is a choice of the **training**. The statistics (:doc:`statistics`) are measured on events, firing when any board does: make the model an event model first
   (``BoardMax`` then a threshold, :doc:`statistics_examples`).
 * A window of 50-200 p.e. on a board does not select the events of 50-200 p.e.: a shower of 300 p.e. spread over three boards can have boards in the window.
