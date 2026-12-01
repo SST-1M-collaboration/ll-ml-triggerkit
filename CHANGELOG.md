@@ -24,6 +24,7 @@ All notable changes to `ll-ml-triggerkit`. The format follows [Keep a Changelog]
 ### Changed
 - `dl1-data-handler` comes from PyPI (`>=0.14.10`, the lock file has 0.14.13) instead of a git tag.
 - `quantizers` is pinned `>=1.2,<2` in the `qat` extra: 2.0.0 removed `get_fixed_quantizer_np`, so a fresh `pip install ".[qat]"` could not import hls4ml (found with an install in an empty venv; the lock file has 1.2.2).
+- `docs/boards.rst` is organised by setting: from how many p.e. a board is noise (label cut or `NpeWeighting`, with the weights each setting gives), where every parameter is set, the batch and the loss, with small examples whose numbers were computed with the package.
 - `examples/stats_hexcnn_mask.py`: `--data-root` is required (it defaulted to a path of the author's disk).
 - Docstrings and comments no longer refer to the research sandbox the package was extracted from; the stale "run from a folder with `ConfigFile_SST1M/`" lines of five examples are removed (no code read it).
 - Tests: `tests/test_hgq2_boards.py` (the quantized board model builds and a saved copy loads in a new process).

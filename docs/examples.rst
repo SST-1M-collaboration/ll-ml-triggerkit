@@ -49,10 +49,10 @@ Training
        options (``--help``). Needs the ``hexcnn`` extra.
    * - ``train_hexcnn_boards_npe.py``
      - The per-board CNN with everything of ``train_realnoise.py``: the n_pe window counted per board on the patches it owns, protons negative, muons positive, real noise, ``ExactMetrics``
-       and ``ParticleRates``. The split of the camera is explained, with figures, in :doc:`boards`; it has a few command-line options (``--help``) and saves ``best.keras``, ``last.keras`` and ``history.csv``. ``--model hgq2`` trains the same network fully quantized, to put on the FPGA. Needs the ``hexcnn`` extra (``qat`` for hgq2).
+       and ``ParticleRates``. The split of the camera is explained, with figures, in :doc:`boards`; it has a few command-line options (``--help``) and saves ``best.keras``, ``last.keras`` and ``history.csv``. The same network quantized with HGQ2, to put on the FPGA, is written step by step in :doc:`boards` (quantizers, layers, size in the loss). Needs the ``hexcnn`` extra (``qat`` for the quantized one).
    * - ``export_hls_boards.py``
-     - From a model trained with ``train_hexcnn_boards_npe.py --model hgq2`` to hls4ml / Vitis HLS: the core of one board, rewritten bit for bit, checked at every step, and the resource estimate
-       (:doc:`boards`). Its docstring explains each step. Needs the ``qat`` extra.
+     - From the quantized model to hls4ml / Vitis HLS: the core of one board, rewritten bit for bit, checked at every step, and the resource estimate
+       (:doc:`boards` explains each step with the code). The functions of the script are those steps. Needs the ``qat`` extra.
    * - ``train_realnoise.py``
      - Showers merged on the fly with real noise (:doc:`real_noise`), the protons as negatives, the muons as positives, a range of n_pe, the noise files split between
        training and validation, ``ExactMetrics`` and ``ParticleRates``. The recipe is explained in :doc:`training`. Its model is deliberately small and needs no extra.
