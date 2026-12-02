@@ -72,6 +72,23 @@ The streaming reader (``load_ram=False``) draws each event from a class picked i
 
 ``TriggerDataset(split_nsb=True)`` splits the NSB files like the gamma files (training and validation then read different files; on a :doc:`real_noise` each split's showers meet only the noise of its own files). It needs several NSB files: with one, the split is empty (a warning) and the file stays shared.
 
+``train_val_datasets()`` prints what each split holds (``TriggerDataset.summary()`` returns the same table)::
+
+    TriggerDataset: what each split holds (zone = n_pe >= 60 on at least one board)
+    type     | train: files    events  in zone |   val: files    events  in zone
+    gamma    |           64     49993     9269 |           16     12493     2346
+    nsb      |            1     49986        0 |            1     12492        0
+    proton   |          112     49993        0 |           28     12492        0
+    muon     |           80      3308     1528 |           20       859      410
+    total    |                 153280          |                  38336
+
+(``examples/train_boards_triggerless.py`` on ``dataset_hdf5_v1``.) The events are counted only when the splits are in RAM (``load_ram=True``); a streamed split shows ``?``. The training is
+reshuffled at every epoch and only full batches are kept, so its counts move by less than one batch from an epoch to the next.
+
+When the NSB comes as separate sets (one file to train on, one to validate on, one kept for the statistics, as in ``dataset_hdf5_v1/nsb_triggerless/{train,val,test}``) say which is which: ``Simulation(nsb=NsbSet(train_files, val=val_files))``. Nothing is split then (``split_nsb=True`` with it is an error), and a file cannot be on both sides.
+
+``load_ram=True`` reads the events once and keeps them in memory (an epoch of the board example takes 15 s, 4 minutes to load 50 000 events of each type); ``load_ram=False`` reads them again at every epoch, about 50 events per second here. Read from RAM, the dataset knows its number of batches and tells Keras (the progress bar shows it from the first epoch); streamed, it does not, and Keras finds out at the end of the first epoch. The training split is shuffled, and the validation is put in a random order once, with a fixed seed: the validation is the same events in the same order at every pass, and its first batches hold every class (they did not before 0.3.0: a validation read from RAM came in the order of its files, the NSB last).
+
 Other knobs
 -----------
 

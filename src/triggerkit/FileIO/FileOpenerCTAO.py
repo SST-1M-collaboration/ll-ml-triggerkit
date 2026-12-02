@@ -63,6 +63,11 @@ class SimTelTFDatasetConfig:
 
     load_ram: bool = False  # If True, load all data into RAM at start (may use lots of memory) but faster training.
 
+    # With load_ram and NO shuffle_samples the cache keeps the order of loading (every gamma file, then the NSB): the first batches of such a split hold one class, and anything
+    # that reads only those (``ExactMetrics(batches=300)``, a ``take(N)``) sees no NSB. ``permute_cache=True`` puts the cache in a random order ONCE, with a fixed seed (the same
+    # events in the same order at every pass), without shuffling at every epoch. ``TriggerDataset`` sets it for its validation. A shuffled split is always permuted.
+    permute_cache: bool = False
+
     # If True, read from all files in a round-robin/random fashion instead of
     # consuming one file completely before moving to the next. This mixes the files of
     # a window (see interleave_max_concurrent_files), NOT the classes: a file is picked,
@@ -244,6 +249,11 @@ class SimTelTFDataset:
         caps = {1: self.cfg.max_gamma_samples_total, 0: self.cfg.max_nsb_samples_total}
         caps.update(self.cfg.max_samples_by_label or {})
         return {int(label): (None if cap is None else int(cap)) for label, cap in caps.items()}
+
+    @property
+    def n_cached_events(self) -> Optional[int]:
+        """Events held in RAM once ``dataset()`` has loaded them (``load_ram=True``), else ``None``: what a caller needs to tell Keras how many batches an epoch has."""
+        return None if self._ram_cache is None else int(len(self._ram_cache[1]))
 
     def dataset(self) -> tf.data.Dataset:
         self._reset_quotas()
@@ -595,6 +605,9 @@ class SimTelTFDataset:
         undo it: a model sees blocks of one class and drifts with the block instead of learning.
         Permuting the cached arrays here is cheap in memory (one array copy at a time, no giant
         shuffle buffer) and the buffer shuffle then keeps reshuffling locally at every epoch.
+
+        A split that is not shuffled is permuted only with ``permute_cache`` (the validation of ``TriggerDataset``): its cache would otherwise keep the order of loading (the
+        gammas, then the NSB), and its first batches would hold no negative.
         """
         perm = np.random.default_rng(self.cfg.seed + 1).permutation(len(labels_arr))
         for k in list(feat_arrays):
@@ -620,7 +633,7 @@ class SimTelTFDataset:
                 raise ValueError(
                     "No samples loaded into RAM; check input files, filters, or disable load_ram."
                 )
-            if self.cfg.shuffle_samples:
+            if self.cfg.shuffle_samples or self.cfg.permute_cache:
                 feat_arrays, labels_arr = self._permute_cached_split(feat_arrays, labels_arr)
             self._ram_cache = (feat_arrays, labels_arr)
 

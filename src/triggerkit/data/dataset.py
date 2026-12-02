@@ -114,7 +114,8 @@ class TriggerDataset:
     split_nsb : bool
         Split the NSB FILES between training and validation like the gamma files (``percent_validation`` / ``n_folds``), instead of sharing them (the default: the validation NSB events are then
         training ones). On a :class:`~triggerkit.data.real_noise.RealNoise` the merged showers of each split also meet only the noise of that split's files, so a validation shower never sits
-        on a noise event the training saw. Needs several NSB files (with one, the split is empty: a warning, and the file is shared).
+        on a noise event the training saw. Needs several NSB files (with one, the split is empty: a warning, and the file is shared). When the NSB comes as separate sets (a file to train on, a file
+        to validate on), give them as ``NsbSet(train_files, val=val_files)`` instead: nothing is split, and ``split_nsb=True`` with it is an error.
     negative_weights : dict {particle: weight} or None
         Weight of the events of the extra types as negatives (default 1). With ``npe_weighting`` it multiplies their negative weight in
         ``features["npe_channels"]``; without it, use ``features["particle_weight"]`` as the sample weight.
@@ -268,6 +269,10 @@ class TriggerDataset:
                 raise ValueError(f"negative_weights[{p!r}] must be >= 0, got {w}")
         self.negative_weights = {p: float(negative_weights.get(p, 1.0)) for p in self.extra_types}
         self.split_nsb = bool(split_nsb)
+        nsb_source = self.simulation.sources.get("nsb") if getattr(self, "simulation", None) is not None else None
+        self.nsb_val_files = list(getattr(nsb_source, "val", None) or [])           # NsbSet(files, val=...): the NSB files of the validation, given as such
+        if self.nsb_val_files and self.split_nsb:
+            raise ValueError("NsbSet(val=...) already gives the NSB files of the validation: do not pass split_nsb=True too.")
         self.max_extra_samples_train, self.max_extra_samples_val = max_extra_samples_train, max_extra_samples_val
         self.watch = [Watch(item) if isinstance(item, str) else item for item in (watch or ())]
         for item in self.watch:
@@ -419,6 +424,8 @@ class TriggerDataset:
 
     def split_nsb_files(self):
         """``(train_nsb_files, val_nsb_files)``: the NSB files split like the gamma files with ``split_nsb=True``, else all of them for both (shared)."""
+        if self.nsb_val_files:
+            return list(self.nsb_files), list(self.nsb_val_files)
         if not self.split_nsb:
             return list(self.nsb_files), list(self.nsb_files)
         train, val = self._split(self.nsb_files, "nsb")
@@ -454,6 +461,7 @@ class TriggerDataset:
             sample_shuffle_buffer=10000,
             seed=self.seed,
             load_ram=self.load_ram,
+            permute_cache=True,                          # the validation read from RAM in a random order (fixed seed, same at every pass), not the gammas first and the NSB last
             interleave_files=True,
             waveform_level=self.waveform_level,
             gamma_tel_id_only=self.tel_id_only,
@@ -558,7 +566,7 @@ class TriggerDataset:
             self._check_files(shower_files, true_signal="true_signal_r0" if real_noise.signal == "true-signal" else None, raw=real_noise.signal == "r0", level=self.waveform_level)
         else:
             self._check_files(shower_files, true_signal="true_signal_r0_alpha" if "true_signal" in self.targets else None, level=self.waveform_level)
-            self._check_files(self.nsb_files or [], level=self.waveform_level)
+            self._check_files([*(self.nsb_files or []), *self.nsb_val_files], level=self.waveform_level)
         nsb_files = self.split_nsb_files()[0 if training else 1]
         config = self._config(training=training)
         # a window that does not depend on the event (no source aligned on a trigger) is cut by the reader, before the shuffle: its buffer then holds
@@ -566,13 +574,17 @@ class TriggerDataset:
         static = self._plans is not None and not self.gated_by and not self._drops_events(self._plans)
         if static:
             config.crop = {PARTICLES[particle]: plan for particle, plan in self._plans.items()}
-        ds = SimTelTFDataset(
+        reader = SimTelTFDataset(
             gamma_files=gamma_files,
             nsb_files=nsb_files,
             opener_cls=self.opener_cls,
             config=config,
             extra_files={PARTICLES[p]: files for p, files in (extra_files or {}).items() if files},
-        ).dataset()
+        )
+        ds = reader.dataset()
+        # read from RAM, the number of events is known, so the number of full batches too: _full_batches tells it to tf.data, whose filter would otherwise
+        # make it unknown (Keras then warns "Your input ran out of data" at the end of every epoch). Not with a gate or a trigger alignment: they drop events.
+        self._known_events = reader.n_cached_events if not self.gated_by and not (self._plans is not None and self._drops_events(self._plans)) else None
         if self.extra_types:
             ds = self._particle_codes(ds)                     # the codes of the reader's labels, before they become binary
         if self.gated_by:
@@ -587,7 +599,10 @@ class TriggerDataset:
             ds = self._rotate_gammas(ds)               # before the board labels: they are computed from the rotated true image
         if self.npe_weighting is not None:         # before the board labels replace the event label: the channels come from the gamma flag
             ds = self._npe_channels(ds)
-        return self._board_labels(ds) if self.split == "board" else ds
+        ds = self._board_labels(ds) if self.split == "board" else ds
+        files = {"gamma": list(gamma_files), "nsb": list(nsb_files), **{p: list(f) for p, f in (extra_files or {}).items()}}
+        self._splits = {**getattr(self, "_splits", {}), ("train" if training else "val"): {"files": files, "ds": ds, "in_ram": reader.n_cached_events is not None}}
+        return ds
 
     def _align(self, ds, plans, label_names=None):
         """Bring the events to the window: cut (or align on the fly) the waveforms, drop what the upstream chain does not fire on, re-batch.
@@ -643,6 +658,9 @@ class TriggerDataset:
         """Only the batches of ``batch_size`` events, with that size static: the last one can be short, and XLA does not compile it."""
         size = self.batch_size
         ds = ds.filter(lambda features, label: tf.equal(tf.shape(label)[0], size))
+        known = getattr(self, "_known_events", None)
+        if known is not None:
+            ds = ds.apply(tf.data.experimental.assert_cardinality(known // size))     # every batch is full but the last one: N // size full batches (checked by tf.data while it reads)
 
         def static_batch(features, label):
             return ({key: tf.ensure_shape(value, [size] + value.shape[1:].as_list()) for key, value in features.items()},
@@ -920,12 +938,61 @@ class TriggerDataset:
 
     # ------------------------------------------------------------------ #
     def train_val_datasets(self):
-        """Return ``(train_ds, val_ds)`` raw ``tf.data`` pipelines.
+        """Return ``(train_ds, val_ds)`` raw ``tf.data`` pipelines, and print what they hold (:meth:`summary`).
 
         ``val_ds`` is ``None`` when the split yields no validation files.
         """
+        self._splits = {}
         train_files, val_files = self.split_files()
         extra = self.split_extra_files()
         train_ds = self._dataset(train_files, training=True, extra_files={p: tr for p, (tr, _) in extra.items()})
         val_ds = self._dataset(val_files, training=False, extra_files={p: va for p, (_, va) in extra.items()}) if val_files else None
+        print(self.summary(), flush=True)
         return train_ds, val_ds
+
+    def summary(self):
+        """What the training and the validation hold, as a table: for each type, the files, the events and, with ``npe_weighting``, the events in its zone (``n_cut`` .. ``n_max``;
+        per board with ``split="board"``: at least one board in the zone). Printed by :meth:`train_val_datasets`.
+
+        The events are counted only when the splits are read from RAM (``load_ram=True``): one pass over the cached events, which also runs the rotations and the labels, so the
+        numbers are those the training sees (only full batches: the training, reshuffled at every epoch, drops a different short batch each time, so its counts move by less than one
+        batch from an epoch to the next; the validation is the same events at every pass). A streamed split would have to read every file again: its events are not counted. The
+        counts are kept (a second call is free).
+        """
+        splits = getattr(self, "_splits", None)
+        if not splits:
+            return "TriggerDataset: nothing is built yet (call train_val_datasets())."
+        names = {code: name for name, code in PARTICLES.items()}
+        zone_on = self.npe_weighting is not None
+        for info in splits.values():
+            if info["in_ram"] and "events" not in info:
+                events, zone = {}, {}
+                for features, _ in info["ds"]:
+                    particle = features["particle"].numpy().reshape(-1)
+                    in_zone = (features["npe_channels"].numpy()[..., 3].reshape(len(particle), -1).max(axis=1) > 0.5) if zone_on else np.zeros(len(particle), bool)
+                    for code in np.unique(particle):
+                        name = names[int(code)]
+                        events[name] = events.get(name, 0) + int((particle == code).sum())
+                        zone[name] = zone.get(name, 0) + int(((particle == code) & in_zone).sum())
+                info["events"], info["zone"] = events, zone
+        kinds = [k for k in ("gamma", "nsb", "proton", "muon") if any(k in info["files"] for info in splits.values())]
+        cut = self.npe_weighting
+        zone_text = (f"zone = n_pe >= {cut.n_cut:g}" + (f" and <= {cut.n_max:g}" if cut.n_max is not None else "") + (" on at least one board" if self.split == "board" else "")) if zone_on else ""
+        head = f"{'type':8s}" + "".join(f" | {split + ': files':>12s} {'events':>9s}" + (f" {'in zone':>8s}" if zone_on else "") for split in splits)
+        lines = [f"TriggerDataset: what each split holds" + (f" ({zone_text})" if zone_text else ""), head, "-" * len(head)]
+        for kind in kinds:
+            line = f"{kind:8s}"
+            for info in splits.values():
+                n_files = len(info["files"].get(kind, []))
+                events = info.get("events", {}).get(kind, 0) if info["in_ram"] else None
+                line += f" | {n_files:12d} " + (f"{events:9d}" if events is not None else f"{'?':>9s}")
+                if zone_on:
+                    line += f" {info['zone'].get(kind, 0):8d}" if info["in_ram"] else f" {'?':>8s}"
+            lines.append(line)
+        total = f"{'total':8s}"
+        for info in splits.values():
+            total += f" | {'':12s} " + (f"{sum(info['events'].values()):9d}" if info["in_ram"] else f"{'?':>9s}") + (f" {'':8s}" if zone_on else "")
+        lines.append(total)
+        if not all(info["in_ram"] for info in splits.values()):
+            lines.append("?: a streamed split (load_ram=False) is not counted, that would read every file again.")
+        return "\n".join(lines)

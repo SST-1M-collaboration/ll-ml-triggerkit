@@ -16,6 +16,8 @@ The datasets yield ``(inputs, targets)`` with ``targets[output]`` the HARD 0/1 l
 ``*_zone_auc`` / ``*_zone_eff1``; this is the number to monitor for a model trained on a n_pe range. A batch with no event is skipped, and a stream with no batch at all gives NaN for the epoch
 (it does not end the training).
 """
+import warnings
+
 import numpy as np
 from sklearn.metrics import roc_auc_score
 from tensorflow import keras
@@ -72,6 +74,9 @@ class ExactMetrics(keras.callbacks.Callback):
         if not scores:                                                # an empty stream: nothing to measure (NaN), not an error that would end the training
             return {"all": (float("nan"), float("nan")), "n": 0, **({"zone": (float("nan"), float("nan"))} if self.zone_key else {})}
         scores, labels = np.concatenate(scores), np.concatenate(labels)
+        if not (labels == 1).any() or not (labels == 0).any():
+            warnings.warn(f"ExactMetrics: the {len(labels)} events of the first {self.batches} batches hold {int((labels == 1).sum())} positives and {int((labels == 0).sum())} negatives: "
+                          "the AUC is NaN. The stream is not mixed (a split read in the order of its files?) or `batches` is too small to reach every class.", RuntimeWarning, stacklevel=2)
         out = {"all": self._auc_eff(scores, labels, labels == 1), "n": len(labels)}
         if zone:
             out["zone"] = self._auc_eff(scores, labels, np.concatenate(zone) > 0.5)

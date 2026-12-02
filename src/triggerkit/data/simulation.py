@@ -272,15 +272,25 @@ class NsbSet(Source):
     inside sim_telarray puts it at 22): nothing is computed, the index is trusted. ``n_simulated`` is then NOT read from the
     files (they hold the triggered events only): give the number of events simulated (about 12.5 M for the 50 kHz production).
 
+    ``files`` are the NSB files of the training. ``val``: the files of the VALIDATION, when the NSB comes as separate sets (a file to train on, another to validate on, a third kept for the
+    statistics): ``NsbSet(train_files, val=val_files)``. Without it the training and the validation share ``files``, or ``TriggerDataset(split_nsb=True)`` cuts them by file like the gammas.
+    A ``val`` goes with ``split_nsb=False``: giving both is an error.
+
     ``made_by`` describes the trigger that aligned it, e.g.
     ``dict(trigger="tdscan", threshold=8.109374, trig_time="rising", observe=(16, 50), rate_hz=50_000)``. A chain that aligns the
     particles on the fly compares its own definition to it (a later step).
     """
-    def __init__(self, files, *, n_simulated=None, align=None, at=None, made_by=None):
+    def __init__(self, files, *, val=None, n_simulated=None, align=None, at=None, made_by=None):
         self.made_by = dict(made_by) if made_by else None
         super().__init__(particle="nsb", files=files, n_simulated=n_simulated, align=align, at=at)
         if self.made_by is not None and self.align != "given":
             raise ValueError("made_by describes the trigger that aligned the file: it goes with align='given'.")
+        self.val = None if val is None else expand_files(val, name="nsb val files")
+        if self.val is not None:
+            if not self.val:
+                raise ValueError("nsb: `val` is empty, give at least one file or leave it out.")
+            if set(self.val) & set(self.files):
+                raise ValueError(f"nsb: a file cannot be both for training and for validation: {sorted(set(self.val) & set(self.files))}")
 
     def simulated(self):
         if self.align == "given" and self.n_simulated is None:

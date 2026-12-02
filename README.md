@@ -16,7 +16,7 @@ poetry install -E viewer          # + pyqtgraph, PyQt5: the simtel viewer (`trig
 poetry install -E real            # + protozfits: real SST-1M files (*.fits.fz), the real-data converter, `triggerkit-merge` and `triggerkit-night-report`
 ```
 
-`pip` works too (it ignores the lock, so the versions may differ): `pip install -e .`, `pip install -e '.[qat]'`.
+`pip` works too (it ignores the lock, so the versions may differ): `pip install -e .`, `pip install -e '.[qat]'`; the tests then need `pip install pytest` (Poetry installs it).
 The commands `triggerkit-convert`, `triggerkit-merge`, `triggerkit-viewer` and `triggerkit-night-report` are created when the package is installed: after an update that adds one,
 install again (`pip install -e .`), or run the module (`python -m triggerkit.tools.convert`, `python -m triggerkit.tools.merge`, `python -m triggerkit.viewer`, `python -m triggerkit.realdata.report`).
 On a GPU machine, add the CUDA libraries of TensorFlow: `pip install "tensorflow[and-cuda]==2.20.0"` inside the environment.

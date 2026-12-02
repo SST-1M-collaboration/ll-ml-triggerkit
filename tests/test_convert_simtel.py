@@ -25,7 +25,8 @@ def test_first_events_are_identical_to_the_production(tmp_path):
         paths = [t._v_pathname for t in a.walk_nodes("/", "Table") if t._v_pathname.split("/")[1] in ("r0alpha", "r1", "dl1", "simulation") and "event" in t._v_pathname]
         assert paths
         for path in paths:
-            mine, theirs = a.get_node(path)[:], b.get_node(path.replace("/r0alpha/", "/r0/"))[:K]          # the production was written before the table was called r0alpha
+            old = path.replace("/r0alpha/", "/r0/")                                                          # a production written before the table was called r0alpha ...
+            mine, theirs = a.get_node(path)[:], b.get_node(old if old in b else path)[:K]                    # ... or one made with the current layout (the dataset_hdf5_v1 files)
             assert mine.dtype == theirs.dtype and len(mine) == K, path
             for name in mine.dtype.names:
                 assert np.array_equal(mine[name], theirs[name], equal_nan=mine[name].dtype.kind == "f"), (path, name)

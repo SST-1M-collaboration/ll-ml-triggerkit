@@ -50,6 +50,8 @@ Training
    * - ``train_hexcnn_boards_npe.py``
      - The per-board CNN with everything of ``train_realnoise.py``: the n_pe window counted per board on the patches it owns, protons negative, muons positive, real noise, ``ExactMetrics``
        and ``ParticleRates``. The split of the camera is explained, with figures, in :doc:`boards`; it has a few command-line options (``--help``) and saves ``best.keras``, ``last.keras`` and ``history.csv``. The same network quantized with HGQ2, to put on the FPGA, is written step by step in :doc:`boards` (quantizers, layers, size in the loss). Needs the ``hexcnn`` extra (``qat`` for the quantized one).
+   * - ``train_boards_triggerless.py``
+     - The shortest one (about 80 lines, no command-line option: the settings are constants at the top): the quantized (HGQ2) per-board CNN, 3 boards, ring-shared weights, a target of 3 M EBOPs, trained on the simulated showers and the triggerless NSB of ``dataset_hdf5_v1`` with the window 12..27, the protons negative, the muons and the gammas positive, the gammas of more than 60 p.e. weighing the most. About 20 minutes on a GPU. Needs the ``qat`` extra.
    * - ``export_hls_boards.py``
      - From the quantized model to hls4ml / Vitis HLS: the core of one board, rewritten bit for bit, checked at every step, and the resource estimate
        (:doc:`boards` explains each step with the code). The functions of the script are those steps. Needs the ``qat`` extra.
