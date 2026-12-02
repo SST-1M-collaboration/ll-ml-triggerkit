@@ -170,8 +170,7 @@ time. ``compute_statistics`` does this with three arguments:
    from triggerkit.cascade import Fixed
 
    # the upstream chain: the TDSCAN, built for the 50 samples it looks at, with the threshold of 50 kHz
-   upstream, _, _ = tdscan_chain.build_chain(sim.files("gamma"), sim.files("nsb"), quantize_step=None, ring_weights=RING_WEIGHTS,
-                                             tau=8.109374046325684, num_samples=50)
+   upstream, _, _ = tdscan_chain.build_chain(sim.files("gamma"), sim.files("nsb"), num_samples=50)        # the deployed TDSCAN, register 1037 (50 kHz)
    upstream.compile_chain()
 
    chain = TriggerChain(sim.files("gamma"), simtel_nsb_path=sim.files("nsb"), num_samples=16)   # the CNN takes 16 samples

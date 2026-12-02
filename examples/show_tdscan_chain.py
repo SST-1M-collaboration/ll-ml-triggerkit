@@ -27,14 +27,14 @@ matplotlib.use("Qt5Agg")
 import numpy as np
 
 from triggerkit.TriggerChain import TriggerChain
-from triggerkit.models import TDSCANBody
+from triggerkit.models import TDSCANBody, generate_lin_space_edges
 
 # --- Deployed TDSCAN chain (mirrors examples/stats_tdscan.py) -----------------
 EPS_XY = 1
 EPS_T = 2
-RING_WEIGHTS = np.array(
-    [0.5000, 0.0625, -0.5000, -0.0039, -1.0000, -0.2500, 1.0000, 0.1250, 0.5000, 0.2500])
-TAU = 97.9535903930664  # frozen tau from the 12-fold run (50 kHz NSB)
+EDGES = dict(edges_range=(16, 128), edges_num_bit=4, edges_func=generate_lin_space_edges)   # the 4-bit input: 16, 24, ..., 128
+RING_WEIGHTS = np.array([2 ** -1, -2 ** -7, -2 ** -1, -2 ** -5, -2 ** -1, -2 ** -3, 2 ** -1, 2 ** -4, 2 ** -1, 2 ** -2])   # (centre, neighbours), t-2 ... t+2
+TAU = 1037 / 128  # register 1037: 50 kHz on the simulated medium NSB
 
 # --- What to show -------------------------------------------------------------
 RANGE_NPE = (250, 350)   # npe window of the gamma to show (~300 npe)
@@ -53,7 +53,7 @@ def main():
           + (f", {len(nsb_files)} NSB files." if nsb_files else "."))
 
     chain = TriggerChain(gamma_files, simtel_nsb_path=nsb_files)
-    handles = TDSCANBody(filters=1, eps_xy=EPS_XY, eps_t=EPS_T).build(chain)
+    handles = TDSCANBody(filters=1, eps_xy=EPS_XY, eps_t=EPS_T, share_neighbors=True, **EDGES).build(chain)
     tdscan_layer, threshold_layer = handles["tdscan"], handles["threshold"]
 
     tdscan_layer.set_weights_from_params(share_weights=True, ring_weights=RING_WEIGHTS)

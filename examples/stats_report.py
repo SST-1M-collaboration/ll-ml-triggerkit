@@ -37,48 +37,37 @@ OUTPUT_DIR = "trigger_report"
 FOLD = "rot0_original_medium"
 
 # --- Configs ------------------------------------------------------------------
-# Examples: the threshold values are the frozen tau each stats script printed
-# (tuned once to ~50 kHz NSB); replace them with the ones of your own runs.
+# A config must be the chain stored in the file, key for key (StatsFile(path).trigger_chain prints it). The thresholds
+# are the frozen tau each stats script printed (tuned once to ~50 kHz NSB): the values below are those of
+# stats_patch7.py / stats_tdscan.py on dataset_hdf5_v1 (medium, nsb_triggerless/test); replace them with yours.
 #
 # The real patch7 telescope trigger (digital_sum patch7 + threshold, no TDSCAN).
 CONFIG_PATCH7 = [
-    ("digital_sum", {"mode": "patch7"}),
-    # ("threshold", {"threshold": 241.99998474121094, "binary": True, "comparison": "gt"}),
-    ("threshold", {"threshold": 241.999985, "binary": True, "comparison": "gt"}),
+    ("digital_sum", {"mode": "patch7", "threshold_flower": None}),
+    ("threshold", {"threshold": 222.999985, "binary": True, "comparison": "gt"}),
 
 ]
 
-# The deployed TDSCAN chain: eps_xy=1, eps_t=2 (10 shared ring weights), float
-# (no score_quantizer). StatPlotter ignores id / weights when matching and
-# compares weights with np.allclose, so the flat ring_weights below match the
-# nested stored weights; the threshold is what stats_tdscan.py printed.
+# The deployed TDSCAN chain: the 4-bit input (score_quantizer, edges 16..128), eps_xy=1, eps_t=2, 10 shared
+# power-of-2 ring weights ((centre, neighbours) for t-2 ... t+2), as stats_tdscan.py builds it. StatPlotter
+# compares weights with np.allclose, so the flat ring_weights below match the nested stored weights; the threshold
+# is what stats_tdscan.py printed (8.109374 = register 1037 on the medium NSB): replace it with yours.
 CONFIG_TDSCAN = [
+    ("score_quantizer", {"edges": [16.0, 24.0, 32.0, 40.0, 48.0, 56.0, 64.0, 72.0, 80.0, 88.0, 96.0, 104.0, 112.0, 120.0, 128.0]}),
     ("tdscan", {
         "eps_xy": 1, "eps_t": 2, "filters": 1, "share_neighbors": True,
-        "ring_weights": [0.5, 0.0625, -0.5, -0.0039, -1.0, -0.25, 1.0, 0.125, 0.5, 0.25],
+        "ring_weights": [0.5, -0.0078125, -0.5, -0.03125, -0.5, -0.125, 0.5, 0.0625, 0.5, 0.25],
     }),
-    ("threshold", {"threshold": 97.95359, "binary": True, "comparison": "gt"}),
-]
-
-# Trigger chain info: [('score_quantizer', {'edges': [16.0, 24.0, 32.0, 40.0, 48.0, 56.0, 64.0, 72.0, 80.0, 88.0, 96.0, 104.0, 112.0, 120.0, 128.0]}), ('tdscan', {'eps_xy': 1, 'eps_t': 2, 'filters': 1, 'share_neighbors': True, 'id': '5f1a764aaa557569ce7023f5b2488415', 'ring_weights': [[0.5, -0.0078], [-0.5, -0.0312], [-0.5, -0.125], [0.5, 0.0625], [0.5, 0.25]]}), ('threshold', {'threshold': 8.249999, 'binary': True, 'comparison': 'gt'})]
-CONFIG_TDSCAN_INQ4_P2 = [
-    ("score_quantizer", {'edges': [16.0, 24.0, 32.0, 40.0, 48.0, 56.0, 64.0, 72.0, 80.0, 88.0, 96.0, 104.0, 112.0, 120.0, 128.0]}),
-    ("tdscan", {
-        "eps_xy": 1, "eps_t": 2, "filters": 1, "share_neighbors": True,
-        "ring_weights": [[0.5, -0.0078], [-0.5, -0.0312], [-0.5, -0.125], [0.5, 0.0625], [0.5, 0.25]],
-    }),
-    ("threshold", {'threshold': 8.249999, 'binary': True, 'comparison': 'gt'}),
+    ("threshold", {"threshold": 8.109374046325684, "binary": True, "comparison": "gt"}),
 ]
 
 # Base reference for ratio plots (must match one of the .h5 files).
 BASE_CONFIG = CONFIG_PATCH7
 
 # The configs to plot, and 1:1 legend labels.
-PLOT_CONFIGS = [CONFIG_PATCH7, CONFIG_TDSCAN, CONFIG_TDSCAN_INQ4_P2]
-# PLOT_CONFIGS = [CONFIG_PATCH7, CONFIG_TDSCAN_INQ4_P2]
+PLOT_CONFIGS = [CONFIG_PATCH7, CONFIG_TDSCAN]
 
-LEGENDS = ["PATCH7", "TDSCAN Pow2 xy1,t2", "TDSCAN INQ4 wPow2"]
-# LEGENDS = ["PATCH7", "TDSCAN INQ4 wPow2"]
+LEGENDS = ["PATCH7", "TDSCAN"]
 
 
 

@@ -42,16 +42,17 @@ The script does ONE case: showers with their own noise, real noise, a model that
 
      ``Window(T, 8)`` is ``T`` samples starting 8 before the trigger (``from triggerkit.alignment import Window``). The real data have only 50 samples: ``observe`` says where the TDSCAN may
      fire, and it must be so that the window never leaves the 50. With ``T = 16``, ``Fixed(8, 34)``: it fires on samples 8 to 41, the window starts at 0 to 33 and the trigger is always at position 8.
-     A shower that would trigger in the first 8 or the last 8 samples is not fired on. ``build_chain`` of ``examples/tdscan_chain.py`` makes the deployed TDSCAN but has no ``num_samples`` /
-     ``datacube_samples`` arguments: the check below replaced its ``TriggerChain`` by ``functools.partial(TriggerChain, num_samples=34, datacube_samples=50)``.
+     A shower that would trigger in the first 8 or the last 8 samples is not fired on. ``build_chain(..., num_samples=34, datacube_samples=50)`` of ``examples/tdscan_chain.py`` makes the deployed
+     TDSCAN for that case.
 
      With ``observe=Full()`` the aligner REFUSES the window (``needs samples -8..56``), and ``Window(T, 8, clamp=True)`` does not get round it: ``clamp`` would move a window that leaves the data
      back inside it (a trigger at sample 3 would get [0, 16) with the trigger at position 3, one at sample 48 [34, 50) with the trigger at position 14), so the trigger would not be at the same place
      for the events at the edges and the model would learn a time structure the real trigger never gives it. Restrict ``observe``, as above: the error message says how.
 
      The TDSCAN also filters the NOISE: only the pedestal events it fires on
-     remain. Checked on 6 observation files of 2026-11-14 (3957 events read, the TDSCAN of ``tdscan_chain.py``, tau 97.95): 0.05 % of the noise passes (2 events) and 73 % of the 50-200 p.e.
-     gammas, far fewer negatives than the 1 % of a 50 kHz trigger. Lower the TDSCAN threshold, or the model has almost no noise to learn from (tau 82.55 gives 1 %). Not trained.
+     remain. Checked on 6 observation files of 2026-11-14 (3977 events read, the TDSCAN of the statistics files: score quantizer 16..128, register 1037 = 50 kHz on the simulated NSB):
+     0.05 % of the noise passes (2 events) and 75 % of the 50-200 p.e. gammas, far fewer negatives than the 1 % of the simulated NSB. Lower the TDSCAN threshold, or the model has almost no
+     noise to learn from (register 887 gives 1 %). Not trained.
    * With SIMULATED noise instead of real noise: ``Simulation(nsb="nsb/*.hdf5")`` for a triggerless NSB (``Fixed`` or ``Full`` window, as the first case), or
      ``NsbSet("nsb/tdscan50k/*.hdf5", align="given", at=22, n_simulated=N)`` for a NSB the TDSCAN already fired on (``Window`` + ``align_with``, ``n_simulated`` is not in the files). Not run here.
 

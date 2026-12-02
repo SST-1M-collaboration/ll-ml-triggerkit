@@ -1,7 +1,7 @@
 """Statistics of the deployed SST-1M TDSCAN trigger -- one self-contained script.
 
-The chain is the deployed filters=1 TDSCAN (pinned ring weights, float maths):
-TDSCAN -> max over the camera -> threshold. ``tau`` is tuned once to the target
+The chain is the deployed filters=1 TDSCAN: the 4-bit input (score_quantizer, edges 16..128), the TDSCAN
+with its pinned power-of-2 ring weights -> max over the camera -> threshold. ``tau`` is tuned once to the target
 NSB rate on the REFERENCE simulation, then frozen for every fold, so a metric
 that moves between folds is a real signal (the model leaking on orientation,
 specific pixels or the pulse time), not a re-tuning artefact.
@@ -23,7 +23,7 @@ import numpy as np
 from triggerkit.TriggerChain import TriggerChain
 from triggerkit.augment import make_rotation_folds
 from triggerkit.data import Simulation
-from triggerkit.models import TDSCANBody
+from triggerkit.models import TDSCANBody, generate_lin_space_edges
 
 # --- 1. SIMULATIONS: name -> (gamma files, NSB files) -------------------------
 # The name is what the folds below refer to, and what ends their names
@@ -39,10 +39,10 @@ REFERENCE = "medium"   # the chain and tau are built on this simulation
 # --- 2. CHAIN: the deployed TDSCAN ---------------------------------------------
 EPS_XY = 1   # spatial radius of the filter (hexagon rings)
 EPS_T = 2    # temporal radius: 2 * EPS_T + 1 = 5 time taps
-# One weight per (time tap, ring): 5 taps x 2 rings = 10 values. They must match
-# what the stats report looks for (see stats_report.py).
-RING_WEIGHTS = np.array(
-    [0.5000, 0.0625, -0.5000, -0.0039, -1.0000, -0.2500, 1.0000, 0.1250, 0.5000, 0.2500])
+EDGES = dict(edges_range=(16, 128), edges_num_bit=4, edges_func=generate_lin_space_edges)   # the 4-bit input: 16, 24, ..., 128
+# One weight per (time tap, ring): (centre, neighbours) for t-2 ... t+2 = 10 values, powers of 2.
+# They must match what the stats report looks for (see stats_report.py).
+RING_WEIGHTS = np.array([2 ** -1, -2 ** -7, -2 ** -1, -2 ** -5, -2 ** -1, -2 ** -3, 2 ** -1, 2 ** -4, 2 ** -1, 2 ** -2])
 
 # --- 3. FOLDS ------------------------------------------------------------------
 # One dict per fold. Required: events ({"gamma": n, "nsb": n, ...}, how many events of each
@@ -77,7 +77,7 @@ def main():
 
     # --- The chain: TDSCAN -> max over the camera -> threshold ---------------
     chain = TriggerChain(gamma_files, simtel_nsb_path=nsb_files)
-    handles = TDSCANBody(filters=1, eps_xy=EPS_XY, eps_t=EPS_T, share_neighbors=True).build(chain)
+    handles = TDSCANBody(filters=1, eps_xy=EPS_XY, eps_t=EPS_T, share_neighbors=True, **EDGES).build(chain)
     handles["tdscan"].set_weights_from_params(share_weights=True, ring_weights=RING_WEIGHTS)
     threshold = handles["threshold"]
     chain.compile_chain()

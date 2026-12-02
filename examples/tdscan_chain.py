@@ -5,13 +5,11 @@ architecture and its pinned weights live in exactly one place instead of being c
 (and silently drifting) across ``show_tdscan_chain.py``, ``train_tdscan.py`` and
 ``stats_tdscan.py``. It is ``TDSCANBody(...).build(chain)`` with the deployed settings.
 
-The defaults below are the currently deployed chain: eps_xy=1, eps_t=2, float
-TDSCAN math (no inner quantize_step), no score-quantizer front-end, power-of-2
-ring weights, tau frozen from the 12-fold run. Override any keyword for a
-one-off experiment without touching this file -- e.g. a script comparing the
-4-bit-input variant passes ``edges_range=(16, 128), edges_num_bit=4,
-edges_func=generate_lin_space_edges`` explicitly (see stats_report.py's
-``CONFIG_TDSCAN_INQ4_P2`` for that variant's weights).
+The defaults below are the deployed chain (the TDSCAN of the FPGA, of ``triggerkit.camera.trigger_numpy`` and of
+the statistics files): eps_xy=1, eps_t=2, a 4-bit input (``score_quantizer``, 15 edges from 16 to 128), float
+TDSCAN math (no inner quantize_step: the scores are multiples of 1/128, as the registers), the power-of-2 ring
+weights below, and the threshold of register 1037 (50 kHz on the simulated medium NSB). Override any keyword for
+a one-off experiment without touching this file (``edges_func=None`` removes the input quantizer).
 
 Run this file directly to just build the chain and print it:
 
@@ -32,14 +30,14 @@ EPS_T = 2
 FILTERS = 1
 SHARE_NEIGHBORS = True
 
-# Score-quantizer front-end: off by default (the currently deployed/converged
-# chain has no input quantizer). Pass edges_func=generate_lin_space_edges
-# explicitly to turn it on for an experiment.
+# Score-quantizer front-end: the 4-bit input of the deployed chain (a sample becomes the number of edges it reaches,
+# 0..15). Pass edges_func=None to remove it for an experiment.
 EDGES_RANGE = (16, 128)
 EDGES_NUM_BIT = 4
-EDGES_FUNC = None
+EDGES_FUNC = generate_lin_space_edges   # 16, 24, ..., 128: the 4-bit input of the FPGA
 
-# Inner TDSCAN accumulator quantization: off by default (float weights/math).
+# Inner TDSCAN accumulator quantization: off (float math; with the 4-bit input and the power-of-2 weights the scores are
+# already exact multiples of 1/128, the hardware's SQ11.7 output).
 QUANTIZE_STEP = None
 FAKE_QUANT_ACCUMULATORS = False
 OVERFLOW_MODE = "AP_SAT"
@@ -54,15 +52,18 @@ SUBTRACT_QUANTIZATION_MODE = "AP_TRN"
 DIGITAL_SUM_MODE = None
 FADC = False
 
-# Pinned deployed weights (power-of-2, eps_t=2 -> 10 ring weights) + frozen tau
-# (12-fold run, 50 kHz NSB target). Set RING_WEIGHTS=None to keep build-time init.
-RING_WEIGHTS = np.array(
-    [0.5000, 0.0625, -0.5000, -0.0039, -1.0000, -0.2500, 1.0000, 0.1250, 0.5000, 0.2500])
-TAU = 97.9535903930664
+# Pinned deployed weights: (centre, neighbours) for the taps t-2 ... t+2, powers of 2 + the threshold of a register.
+RING_WEIGHTS = np.array([
+    2 ** -1, -2 ** -7,     # t-2
+    -2 ** -1, -2 ** -5,    # t-1
+    -2 ** -1, -2 ** -3,    # t
+    2 ** -1, 2 ** -4,      # t+1
+    2 ** -1, 2 ** -2])     # t+2
+TAU = 1037 / 128   # register 1037: fires on a score >= 8.109375 (the statistics threshold 8.109374), 50 kHz on the simulated medium NSB; 1155 / 128 for 7 kHz
 
 
 def build_chain(
-    gamma_files, nsb_files=None, *,
+    gamma_files, nsb_files=None, *, num_samples=None, datacube_samples=None,
     eps_xy=EPS_XY, eps_t=EPS_T, filters=FILTERS, share_neighbors=SHARE_NEIGHBORS,
     edges_range=EDGES_RANGE, edges_num_bit=EDGES_NUM_BIT, edges_func=EDGES_FUNC,
     quantize_step=QUANTIZE_STEP, fake_quant_accumulators=FAKE_QUANT_ACCUMULATORS,
@@ -78,10 +79,12 @@ def build_chain(
 
     Every keyword defaults to the deployed chain's value (the module constants
     above); pass any of them to change ONE knob for an experiment without
-    touching this file. ``ring_weights=None`` keeps the build-time init instead
+    touching this file. ``num_samples`` / ``datacube_samples`` go to ``TriggerChain`` (the samples the chain
+    looks at and the samples of the data, e.g. ``num_samples=34, datacube_samples=50`` for a cascade on real data). ``ring_weights=None`` keeps the build-time init instead
     of pinning; ``tau=None`` keeps the initial tau (e.g. before re-tuning it).
     """
-    chain = TriggerChain(gamma_files, simtel_nsb_path=nsb_files)
+    sizes = {k: v for k, v in (("num_samples", num_samples), ("datacube_samples", datacube_samples)) if v is not None}    # e.g. 34 of the 50 samples of real data
+    chain = TriggerChain(gamma_files, simtel_nsb_path=nsb_files, **sizes)
     handles = TDSCANBody(
         filters=filters, eps_xy=eps_xy, eps_t=eps_t, share_neighbors=share_neighbors,
         edges_range=edges_range, edges_num_bit=edges_num_bit, edges_func=edges_func,
