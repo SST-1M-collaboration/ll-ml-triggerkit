@@ -161,7 +161,7 @@ trained on.
    sim_cascade = Simulation(
        gamma=sim.files("gamma"), proton=sim.files("proton"), muon=sim.files("muon"),
        nsb=NsbSet(sorted(glob.glob("production/nsb/tdscan50k/*.hdf5")), align="given", at=22,
-                  n_simulated=12_500_000,                  # events simulated: the files hold the triggered events only, it cannot be read
+                  n_simulated=11_800_000,                  # events simulated (118 files x 100 000): the files hold the triggered events only, it cannot be read
                   made_by=dict(trigger="tdscan", threshold=TAU, trig_time="rising", observe=(16, 50), rate_hz=49_440)))
 
    upstream = build_tdscan(sim_cascade.files("gamma"), sim_cascade.files("nsb"))          # the TDSCAN, built for the 50 samples it observes

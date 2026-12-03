@@ -8,7 +8,7 @@ only how many were written) and, for a NSB, how it is aligned in time.
 
     sim = Simulation(
         gamma=".../gammas/*.hdf5", proton=".../protons/*.hdf5", muon=".../muons/*.hdf5",
-        nsb=NsbSet(".../tdscan_50khz/*.hdf5", align="given", at=22, n_simulated=12_500_000),
+        nsb=NsbSet(".../nsb_tdscan_50khz/set1/*.hdf5", align="given", at=22, n_simulated=11_800_000),   # 118 files x 100 000 windows simulated
     )
 
 Every file argument is a path, a glob pattern or a list of those. ``TriggerDataset`` takes a ``Simulation`` in place of its two file lists
@@ -270,15 +270,18 @@ class NsbSet(Source):
 
     ``align="given"`` is a NSB that only holds events a trigger fired on, aligned at sample ``at`` by construction (the TDSCAN
     inside sim_telarray puts it at 22): nothing is computed, the index is trusted. ``n_simulated`` is then NOT read from the
-    files (they hold the triggered events only): give the number of events simulated (about 12.5 M for the 50 kHz production).
+    files (they hold the triggered events only): give the number of events simulated. For the TDSCAN productions of ``dataset_hdf5_v1``
+    each file (one seed) simulated 100 000 windows: 11 800 000 for the 118 files of ``nsb_tdscan_50khz/set1``, 12 500 000 for the 125 of ``set2``.
 
     ``files`` are the NSB files of the training. ``val``: the files of the VALIDATION, when the NSB comes as separate sets (a file to train on, another to validate on, a third kept for the
     statistics): ``NsbSet(train_files, val=val_files)``. Without it the training and the validation share ``files``, or ``TriggerDataset(split_nsb=True)`` cuts them by file like the gammas.
     A ``val`` goes with ``split_nsb=False``: giving both is an error.
 
     ``made_by`` describes the trigger that aligned it, e.g.
-    ``dict(trigger="tdscan", threshold=8.109374, trig_time="rising", observe=(16, 50), rate_hz=50_000)``. A chain that aligns the
-    particles on the fly compares its own definition to it (a later step).
+    ``dict(trigger="tdscan", threshold=1037 / 128, trig_time="rising", observe=(16, 50))``. The chain that aligns the other particles
+    on the fly (``TriggerDataset(align_with=...)``) compares its own definition to it and refuses a mismatch; only the keys given are compared, the
+    threshold within 1e-4: write the threshold of that chain (``1037 / 128`` for ``tdscan_chain.build_chain``; 8.109374 fires the same events but
+    is another number).
     """
     def __init__(self, files, *, val=None, n_simulated=None, align=None, at=None, made_by=None):
         self.made_by = dict(made_by) if made_by else None

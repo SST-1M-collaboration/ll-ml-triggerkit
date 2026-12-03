@@ -140,7 +140,7 @@ has already looked at (a roll of the pixels would move its fluctuations); ``True
 
    window=Full()                          # all the samples of the files (50 real, 82 simulated); T = that number
    window=Fixed(17, 16)                   # samples 17..32, the same for every event, nothing aligned
-   window=Window(16, 8)                   # 16 samples starting 8 BEFORE the trigger time: needs a trigger (below)
+   window=Window(16, 6)                   # 16 samples starting 6 BEFORE the trigger time: needs a trigger (below)
 
 ``RealNoise(..., target_sample=25, max_shift=0)``: the real noise has 50 samples; the peak of every shower is put at ``target_sample`` (``max_shift=N`` adds a random shift of up to N samples, so
 that the pulse is not always at the same place). With ``Fixed(17, 16)`` and ``target_sample=25`` the model gets samples 17 to 32, the peak in the middle (what the example script does).
@@ -185,19 +185,66 @@ What to choose depends on the noise you have:
   ``observe=Fixed(8, 34)`` gives up. Only 2 noise events of 3977 (0.05 %) pass, against 1 % for the simulated NSB at this threshold: the noise of that night is quieter than the simulation for
   this trigger, and the cascade would have almost no noise to learn from unless the TDSCAN threshold is lowered (register 887, tau 6.94, lets 1 % of this noise and 81 % of the gammas through;
   2 events are little statistics). No training was run that way.
-* **TDSCAN-triggered noise**: the model runs AFTER the TDSCAN (a cascade) and only sees what it fired on. The noise file already holds triggered events only, aligned at sample ``at``, so the
-  number of events simulated cannot be read from it: give ``n_simulated``. The gammas have no such file: the TDSCAN is run on them when they are read, the ones it does not fire on are dropped, and
-  the window is cut around its trigger time (``trig_time="rising"``, ``"falling"`` or ``"middle"``). Each batch then has ``features["t_trig"]`` and ``features["window_start"]``. Use ``nsb_roll=False``:
-  a trigger has already looked at this noise.
+* **TDSCAN-triggered noise**: the model runs AFTER the TDSCAN (a cascade) and only sees what it fired on. This is an alignment (``align_with``), not
+  ``gated_by``: ``gated_by`` only keeps the events a chain fires on, with the whole datacube and no window.
+
+  - The noise files already hold triggered events only, with the crossing at sample 22 (the TDSCAN inside sim_telarray puts it there): declare them
+    ``NsbSet(files, align="given", at=22)``. Nothing is computed for them, the window is cut around sample 22.
+  - The gammas (and protons, muons) have no such file: the TDSCAN runs on them when they are read, the ones it does not fire on are dropped, and the window
+    is cut around its trigger time (``trig_time="rising"``: the first sample above the threshold). The TDSCAN looks at the samples ``observe=Fixed(16, 50)``,
+    the 50 samples the simulated trigger looked at, so it is built for 50 samples (``num_samples=50``).
+  - ``made_by`` says how the noise files were made; the chain compares it with its own definition and refuses a mismatch. Write the threshold of the chain
+    (``1037 / 128`` for ``build_chain``; 8.109374 fires the same events, but the comparison is on the number).
+  - ``n_simulated``: the events simulated, which cannot be read from files that hold the triggered ones only: 100 000 windows per file (one seed), so
+    11 800 000 for the 118 files of ``set1`` and 12 500 000 for the 125 of ``set2``. It is used by the statistics (the NSB rate), not by the training.
+  - ``nsb_roll=False``: a trigger has already looked at this noise.
+
+  Each batch then has ``features["t_trig"]`` and ``features["window_start"]``. With ``dataset_hdf5_v1``, ``set1`` to train and ``set2`` to validate:
 
 .. code-block:: python
 
-   noise = NsbSet("nsb/tdscan50k/*.hdf5", align="given", at=22, n_simulated=12_500_000)
-   dataset = TriggerDataset(Simulation(gamma=gammas, nsb=noise), window=Window(16, 8),
-                            align_with=tdscan_chain, observe=Fixed(16, 50), nsb_roll=False, ...)
+   import glob
+   import sys
 
-The example script does the first row only (real noise, ``Fixed``). The cascade on real noise is described above (checked, not trained). The simulated NSB rows use the tools of :doc:`dataset` (Alignment)
-and :mod:`triggerkit.alignment`; they were not run here, and no per-board training was run on any of the three.
+   from triggerkit.alignment import Window
+   from triggerkit.cascade import Fixed
+   from triggerkit.data import NsbSet, Simulation, TriggerDataset
+
+   sys.path.insert(0, "ll-ml-triggerkit/examples")     # tdscan_chain.py is an example script, not part of the package
+   import tdscan_chain
+
+   DATASET = "/media/ssd/DATASET_SST1M/dataset_hdf5_v1"
+   gammas = sorted(glob.glob(f"{DATASET}/gammas/*.hdf5"))[120:]                       # the first 120 files stay for the statistics
+   tdscan = sorted(glob.glob(f"{DATASET}/nsb_tdscan_50khz/set1/*.hdf5"))              # 118 files, 95 294 windows the TDSCAN fired on
+   tdscan_val = sorted(glob.glob(f"{DATASET}/nsb_tdscan_50khz/set2/*.hdf5"))          # 125 files, 100 917 windows
+
+   chain, _, _ = tdscan_chain.build_chain(gammas[:1], tdscan, num_samples=50)         # the deployed TDSCAN, threshold 1037 / 128, on 50 samples
+   noise = NsbSet(tdscan, val=tdscan_val, align="given", at=22, n_simulated=11_800_000,
+                  made_by=dict(trigger="tdscan", threshold=1037 / 128, trig_time="rising", observe=(16, 50)))
+
+   dataset = TriggerDataset(
+       Simulation(gamma=gammas, nsb=noise),
+       window=Window(16, 6),          # 16 samples starting 6 before the trigger: the trigger is always at position 6
+       align_with=chain,              # the gammas are aligned on the fly by the TDSCAN
+       observe=Fixed(16, 50),         # the samples the TDSCAN looks at
+       nsb_roll=False,
+       split="board", load_ram=True, batch_size=64, tel_id_only=1,
+   )
+
+**Where the pulse lands** (measured on 16 gamma files and 6 files of ``set1``, 879 gammas and 1 489 noise windows, 2026-12-03): with ``Window(16, 6)``
+the trigger is at position 6 for every event; the peak of the gamma signal (``true_signal`` summed over the patches) is at position 9 (median; 8 to 11
+for 92 % of them), so about 3 samples after the rising crossing; the noise window starts at sample 16 (22 - 6) and its largest TDSCAN score sits at
+position 6 for 96 % of the windows (7 for the others): the fluctuation that fired peaks at the crossing. With ``Window(16, 8)`` everything is 2
+samples later: the peak median is at 11 and 28 gammas have their peak on the last sample (10 with offset 6), their pulse is cut. ``Window(16, 6)``
+centres the pulse; it is also the window of the cascade statistics (:doc:`statistics`). The window must stay inside the 82 samples: with
+``observe=Fixed(16, 50)`` the trigger is at 16 to 65 and the window starts at 10 to 59.
+
+**What it costs**: the TDSCAN and the alignment run again on every gamma READ, at every epoch, including those it drops (about 0.28 ms per event
+on the GPU box, 2026-12-03; with ``load_ram=True`` the events are in memory, the TDSCAN is not). On the triggerless NSB, where it keeps 1.7 % of the
+windows, an epoch took 3 to 6 times longer than the same training without it; with this triggered noise only the gammas go through it.
+
+The example script does the first row only (real noise, ``Fixed``); ``examples/train_boards_triggerless.py`` does the second (triggerless NSB, ``Fixed``).
+The recipe above builds its dataset and reads its batches (the positions above come from it); no per-board model was trained with it yet.
 
 ``max_{gamma,nsb,extra}_samples_{train,val}``: events READ per source and split. The script gives ``--max-samples`` (50000) to training and a quarter to validation. ``n_pe_{min,max}_{train,val}`` is
 another thing: a strict window on the n_pe of the whole shower, applied when the events are read.

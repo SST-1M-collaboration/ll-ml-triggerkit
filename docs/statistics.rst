@@ -187,9 +187,11 @@ time. ``compute_statistics`` does this with three arguments:
 * The sources that are not aligned yet (the gammas, protons, muons and the *triggerless* NSB) are **aligned on the fly** by ``align_with``: the trigger time
   is the first sample where the upstream score is above its threshold (``trig_time="rising"``; ``"falling"`` and ``"middle"`` also exist).
 * A NSB that the TDSCAN already fired on is declared ``NsbSet(files, align="given", at=22, n_simulated=..., made_by=dict(trigger="tdscan",
-  threshold=8.109374, trig_time="rising", observe=(16, 50), rate_hz=49440))``: nothing is computed, its crossing is trusted at sample 22 and the window
-  is cut around it. ``n_simulated`` must be given by hand (the files hold triggered events only). ``made_by`` is checked against the upstream chain
-  (threshold, observe window, trigger time): a mismatch raises.
+  threshold=1037 / 128, trig_time="rising", observe=(16, 50), rate_hz=49440))``: nothing is computed, its crossing is trusted at sample 22 and the window
+  is cut around it. ``n_simulated`` must be given by hand (the files hold triggered events only): 100 000 windows per file, 11 800 000 for the 118 files
+  of ``nsb_tdscan_50khz/set1``, 12 500 000 for the 125 of ``set2``. ``made_by`` is checked against the upstream chain (threshold, observe window, trigger
+  time): a mismatch raises. Write the threshold of the chain: ``1037 / 128`` for ``build_chain`` (8.109374 fires the same events, but the comparison is on
+  the number, within 1e-4).
 * An event the upstream chain does not fire on is read and counted, but it never reaches the chain: its score is ``GATED_OUT_SCORE`` (-1e30) and
   ``passed_gate`` is 0 in ``/scores``. The efficiency of the whole cascade is therefore still a share of the simulated showers. Such an event never fires,
   whatever the threshold, ``-inf`` included (``StatsFile``, ``StatPlotter`` and :func:`triggerkit.Statistics.metrics.fires` apply the same rule; so does a
