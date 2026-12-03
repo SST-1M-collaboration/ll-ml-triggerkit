@@ -2,7 +2,7 @@
 
 All notable changes to `ll-ml-triggerkit`. The format follows [Keep a Changelog](https://keepachangelog.com/); the version is 0.x: the API can still change between minor versions.
 
-## [0.3.0] - 2026-12-01
+## [0.3.0] - 2026-12-03
 
 ### Added
 - `TriggerDataset.summary()`, printed by `train_val_datasets()`: for each type and each split, the files, the events and, with `npe_weighting`, the events in its zone (per board with `split="board"`). The events are counted in RAM (`load_ram=True`, one pass, the numbers the training reads); a streamed split shows `?` (counting would read every file again).
