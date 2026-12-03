@@ -28,9 +28,10 @@ Design points agreed for the package refactor:
   up to ``batch_size - 1`` events of a pass are not seen, and with ``gated_by`` or a window that drops events (the survivors are re-batched) the same holds for the survivors.
   Without a window and without ``gated_by`` (the default) the last batch of a pass is kept, shorter (a second shape to compile under XLA). Compare counts with
   ``compute_statistics``, which reads every event, not with the batches of a dataset.
-* NSB and validation: the gamma files (and the extra types) are split between training and validation, the NSB is NOT: ``max_nsb_samples_train`` and ``max_nsb_samples_val`` both
-  read the FIRST events of the same NSB files, so the validation NSB events are all among the training ones (measured: 30 of 30, and 100 of 100 without caps). The roll of the
-  NSB rows differs between the two (another seed), the events do not. The NSB side of a validation metric is therefore not independent of the training.
+* NSB and validation: the gamma files (and the extra types) are split between training and validation; the NSB is NOT, BY DEFAULT: ``max_nsb_samples_train`` and
+  ``max_nsb_samples_val`` then both read the FIRST events of the same NSB files, so the validation NSB events are all among the training ones (measured: 30 of 30, and
+  100 of 100 without caps). The roll of the NSB rows differs between the two (another seed), the events do not, and the NSB side of a validation metric is not
+  independent of the training. To separate them: ``split_nsb=True`` (the NSB files split like the gamma files) or ``NsbSet(train_files, val=val_files)`` (separate sets).
 * ``gated_by``: cascade training -- keep only the events one or more frozen
   upstream chains fire on, so a downstream stage learns on what reaches it. The
   gates see the whole datacube (two streaming TDSCAN filters on the same data);
@@ -129,6 +130,7 @@ class TriggerDataset:
         Cap on the events READ per watched source (``None``: all). A capped source is only a sample of the written events: a
         statistic that divides by the simulated total has to scale it by the same fraction (the statistics step does).
     batch_size : int
+        Events per batch (default 4096). With a ``window`` or ``gated_by`` every batch has exactly this size (see "Batch sizes" above).
     tel_id_only : int or None
         Keep only this telescope id for the showers (gamma, proton, muon); not applied to the NSB. Default 1, the one telescope of the converted SST-1M
         files; ``None`` keeps every telescope. A file with no event of that telescope is read for nothing, with a warning.
@@ -140,12 +142,15 @@ class TriggerDataset:
     load_ram : bool
         Cache the whole split in RAM (faster, memory-hungry), for the training AND the validation split.
     waveform_level : {"r0", "r1"}
+        Which table the waveform is read from (default ``"r0"``): ``"r0"`` reads ``r0alpha`` (the FADC output, 432 patches) when the file has it, else
+        computes the FADC of the raw ``r0`` (1296 pixels); ``"r1"`` reads the ``r1`` table (a copy of the alpha in the simulation files), and refuses a file
+        without it. See :mod:`triggerkit.FileIO.layout`.
     percent_validation : float
-        Fraction of gamma files held out for validation when ``n_folds == 1``.
+        Fraction of the files held out for validation when ``n_folds == 1`` (the LAST files of each list): the gamma files, the files of the extra types
+        (protons, muons), and the NSB files with ``split_nsb=True``.
     n_folds, fold : int
-        K-fold cross-validation over the gamma file list. ``n_folds == 1`` falls
-        back to the tail ``percent_validation`` split. NSB files are shared
-        across folds (the set is small and label-0 only).
+        K-fold cross-validation over the gamma file list (and the extra types). ``n_folds == 1`` falls back to the tail ``percent_validation`` split.
+        The NSB files are shared across folds unless ``split_nsb=True`` (then split the same way) or given as ``NsbSet(train, val=...)``.
     targets : tuple of str
         Which targets the pipeline carries: ``"class"`` (mandatory), optionally
         ``"true_image"`` / ``"peak_time"`` / ``"true_signal"``. Other values raise ``NotImplementedError``.
@@ -171,7 +176,8 @@ class TriggerDataset:
         length, and ``features["t_trig"]`` / ``features["window_start"]`` say where.
     align_with, observe, trig_time
         The upstream chain that aligns on the fly (a compiled ``TriggerChain`` built for the samples it ``observe`` s, e.g.
-        ``Fixed(16, 50)``), and how its trigger time is read. The events it does not fire on are dropped, in both splits, at every epoch
+        ``Fixed(16, 50)``), and how its trigger time is read: ``trig_time="rising"`` (default: the first sample above the threshold),
+        ``"falling"`` or ``"middle"`` (see :mod:`triggerkit.cascade`). The events it does not fire on are dropped, in both splits, at every epoch
         (like ``gated_by``); a NSB that says it was made by a trigger (``made_by``) is checked against it.
     gamma_rotations : tuple of int
         Rotations in degrees (multiples of 120) drawn at random for each training gamma (each training row on a ``RealNoise``), e.g. ``(0, 120, 240)``;
@@ -185,6 +191,9 @@ class TriggerDataset:
     opener_cls : class
         The class that opens and reads a file (default :class:`~triggerkit.FileIO.AsyncFileOpener.AsyncFileOpenerProcess`: each file is read in its own process).
     seed : int
+        Seeds every random choice of the dataset (default 1337): the shuffle and the NSB roll of the training, the NSB roll of the validation (``seed + 2905``),
+        the order of a validation read from RAM, and the ``gamma_rotations`` (``seed + 4711``). The same seed gives the same events in the same order; the
+        weights of a model are seeded separately (``keras.utils.set_random_seed``).
     """
 
     def __init__(
@@ -418,8 +427,8 @@ class TriggerDataset:
 
         ``n_folds == 1`` -> tail ``percent_validation`` split (old behaviour).
         ``n_folds > 1``  -> gamma files chunked into ``n_folds`` contiguous folds;
-        the current ``fold`` is validation, the rest is training. NSB files are
-        shared (not split) and returned by :meth:`train_val_datasets`.
+        the current ``fold`` is validation, the rest is training. The NSB files
+        are split by :meth:`split_nsb_files` (shared unless ``split_nsb=True`` or ``NsbSet(val=...)``).
         """
         return self._split(self.gamma_files, "gamma")
 
@@ -980,7 +989,7 @@ class TriggerDataset:
         cut = self.npe_weighting
         zone_text = (f"zone = n_pe >= {cut.n_cut:g}" + (f" and <= {cut.n_max:g}" if cut.n_max is not None else "") + (" on at least one board" if self.split == "board" else "")) if zone_on else ""
         head = f"{'type':8s}" + "".join(f" | {split + ': files':>12s} {'events':>9s}" + (f" {'in zone':>8s}" if zone_on else "") for split in splits)
-        lines = [f"TriggerDataset: what each split holds" + (f" ({zone_text})" if zone_text else ""), head, "-" * len(head)]
+        lines = ["TriggerDataset: what each split holds" + (f" ({zone_text})" if zone_text else ""), head, "-" * len(head)]
         for kind in kinds:
             line = f"{kind:8s}"
             for info in splits.values():

@@ -1,5 +1,7 @@
 """``RealNoise``: simulated gammas on REAL noise, merged when the batches are read.
 
+WARNING: NOT VALIDATED YET: do not use RealNoise for now. The merge of simulated showers on real noise, its alignment and the efficiencies it gives are still being tested; train and evaluate on the simulated NSB (for example nsb_triggerless of dataset_hdf5_v1) instead.
+
 ``triggerkit-merge`` writes one file per (simulated gammas, real files) pair. Here nothing is written: the real noise is a pool of events that stays in memory, and every
 simulated gamma is added to one of them when it is read. The same gammas can meet any real file without being stored again::
 
@@ -159,6 +161,8 @@ def load_pool(path):
 
 class RealNoise(NsbSet):
     """The real NSB of a ``Simulation``, and the noise the gammas are merged onto. See the module docstring.
+
+    WARNING: NOT VALIDATED YET: do not use RealNoise for now. The merge of simulated showers on real noise, its alignment and the efficiencies it gives are still being tested; train and evaluate on the simulated NSB (for example nsb_triggerless of dataset_hdf5_v1) instead.
 
     Parameters
     ----------

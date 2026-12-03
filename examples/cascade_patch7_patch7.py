@@ -1,4 +1,4 @@
-"""patch7 -> patch7: the same trigger twice, the second one fed only 32 of the 50 samples.
+"""patch7 -> patch7: the same trigger twice, the second one fed only 32 of the samples of the files.
 
 Level 2 is the SAME patch7 with the SAME threshold, so it should keep every level-1
 trigger. With the first 32 samples (a window that ignores the trigger time) it does

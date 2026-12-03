@@ -1,4 +1,4 @@
-"""Numpy-only helpers: AUC, ROC and the shared threshold picking."""
+"""AUC, ROC and the shared threshold picking (numpy only); the NSB rate metric of Keras (needs TensorFlow)."""
 import numpy as np
 import pytest
 
@@ -90,3 +90,18 @@ def test_rate_curve_ge_matches_rule():
 def test_candidates_shapes():
     taus, fr, modes = threshold_candidates(np.array([1, 2, 2, 5], np.float32))
     assert taus.shape == fr.shape == modes.shape == (6,)
+
+
+def test_nsb_rate_metric_takes_seconds_and_still_loads_the_old_name():
+    """``window_size_ns`` held seconds despite its name: it is now ``window_size_sec``, and a config saved with the old key still loads."""
+    tf = pytest.importorskip("tensorflow")
+    from triggerkit.Metric.NSBRateHz import NSBRateHz
+
+    metric = NSBRateHz(window_size_sec=2e-7, hard=True)
+    metric.update_state(tf.constant([0.0, 0.0, 0.0, 0.0, 1.0]), tf.constant([0.9, 0.1, 0.2, 0.3, 0.9]))   # 1 of the 4 NSB fires
+    assert float(metric.result()) == pytest.approx(0.25 / 2e-7, rel=1e-4)
+    assert metric.get_config()["window_size_sec"] == 2e-7
+    old = NSBRateHz.from_config({"name": "nsb_rate_hz", "window_size_ns": 2e-7, "hard": True})
+    assert old.window_sec == 2e-7
+    with pytest.raises(TypeError, match="seconds"):
+        NSBRateHz()

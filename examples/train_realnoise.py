@@ -1,5 +1,8 @@
 """Train on simulated showers merged ON THE FLY with REAL noise: reject the protons, catch the muons, care about a range of n_pe.
 
+WARNING: NOT VALIDATED YET: do not use RealNoise for now. The merge of simulated showers on real noise, its alignment and the efficiencies it gives are still being tested; train and evaluate on the simulated NSB (for example nsb_triggerless of dataset_hdf5_v1) instead. The other parts of this recipe (protons, muons, NpeWeighting, ExactMetrics) are those of
+train_boards_triggerless.py, which uses the simulated NSB.
+
 One script for the training options of ``TriggerDataset`` that go together:
 
 * ``RealNoise``: nothing is written. The noise-free signal of every simulated shower (``true_signal_r0`` of files converted with

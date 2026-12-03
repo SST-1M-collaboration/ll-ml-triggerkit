@@ -53,15 +53,15 @@ Open with `triggerkit-viewer <file>` (or the Open button). All 82 samples, 1296 
   same config values (FADC_AMPLITUDE 6.57), calibration gives offset = 27.5 samples independent of relative_trigger_time (c1 = 0, residual 0.0);
   on events with >= 400 p.e. the ADC/true-signal fit is 1.00 +- 0.03 and the fitted offset equals the model (weak events fit worse: the model is the
   reference, the fit is not). So the model holds for both productions; re-run the calibration (automatic) for any other configuration.
-- **Offline trigger chain** (`core.r0alpha`, `tdscan_score`, `patch7_sums`), following docs/PROJECT_CONTEXT.md section 5:
+- **Offline trigger chain** (`core.r0alpha`, `tdscan_score`, `patch7_sums`; the code is `triggerkit.camera.fadc` and `triggerkit.camera.trigger_numpy`):
   `sample - floor(baseline)` (signed, upper clip 4095), sum of the 3 pixels of each triplet clipped to 0-255 = **R0alpha** (the FADC output,
   what the trigger sees), then `score_quantizer` (code = number of edges 16..128 step 8 that the triplet reaches, 0-15; computed, not displayed), then TDSCAN
   (centre code and sum of the neighbours' codes, weighted over taps t-2..t+2 with the default ring weights floor(128 w)/128:
   centre/neighbours (0.5,-0.0078125), (-0.5,-0.03125), (-0.5,-0.125), (0.5,0.0625), (0.5,0.25)), thresholds 8.109374 (50 kHz) and
-  6.999999 (500 kHz), strict `>`. Baseline: the monitoring pedestal of the file (`pedestal / n_ped_slices`, as `convert_to_hdf5.py`)
-  with floor, or the median of the event (option). No shaping filter. The score is the same computation as triggerkit's TensorFlow TDSCAN chain (validated 2026-11-09: identical scores on 325 events, see
-  `validate_viewer_tdscan.py` of the research repository), with the deployed ring weights (the power-of-2 rounding that `stats_tdscan.py`, the HLS core and the default of sst1mpipe's `TriggerTDSCANEmulator` all use; `tdscan_chain.RING_WEIGHTS`
-  is the older float version, with its own threshold). Checked on real recorded FPGA traces (2026-11-09, files 0012 TDSCAN and 0001 patch7 of the 2026-10-26 session, 11 982 events each): the same decision as the FPGA on every event, the largest value identical to the sst1mpipe emulator's (`python-reference/validate_vs_fpga.py`). That is the decision chain fed with the traces the FPGA recorded; the FADC from the raw pixels is a separate step (identical to the recorded traces at sample 6 only). Files simulated with patch7 trigger do not contain the TDSCAN output.
+  6.999999 (500 kHz), strict `>`. Baseline: the monitoring pedestal of the file (`pedestal / n_ped_slices`, as `triggerkit-convert`)
+  with floor, or the median of the event (option). No shaping filter. The score is the same computation as triggerkit's TensorFlow TDSCAN chain (`examples/tdscan_chain.build_chain`, identical scores on 325 events, 2026-11-09;
+  `tests/test_trigger_numpy.py` compares the numpy TDSCAN with the TensorFlow layer), with the deployed ring weights (the power-of-2 rounding that `examples/tdscan_chain.py`,
+  `stats_tdscan.py`, the HLS core and the default of sst1mpipe's `TriggerTDSCANEmulator` all use). Checked on real recorded FPGA traces (2026-11-09, files 0012 TDSCAN and 0001 patch7 of the 2026-10-26 session, 11 982 events each): the same decision as the FPGA on every event, the largest value identical to the sst1mpipe emulator's (a validation made outside this package, not shipped). That is the decision chain fed with the traces the FPGA recorded; the FADC from the raw pixels is a separate step (identical to the recorded traces at sample 6 only). Files simulated with patch7 trigger do not contain the TDSCAN output.
 - **patch7** is recomputed offline too: sum over the 7 R0alpha triplets (fewer at the camera edge), strict `>`
   threshold 222 (50 kHz) / 198 (500 kHz), the `dsum_threshold` of the simulated productions (real nights use other values, e.g. 350).
 - eventio only reads forward: loading an event earlier in the file than the previous one reopens the file (about 1 s for 40 MB).

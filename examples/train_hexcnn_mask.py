@@ -27,12 +27,13 @@ Two points where the slide and the numbers of the meeting disagree (see the cons
 * ``HIDDEN``: "DNN (64)" with a 33-parameter classifier is a single ``Dense(1)`` on the 32 pooled
   features. ``HIDDEN = 64`` adds a 64-unit ReLU layer before it.
 
-The network reads the first ``TIME_WINDOW`` = 32 samples of the 50 (no alignment on the pulse): that is
-what the FPGA hands to the core. The model still takes the whole 50-sample waveform as input and
-ignores the rest, so the statistics scripts are unchanged.
+Data: files of 50 SAMPLES (the earlier "NewSimHDF5" production that ``stats_hexcnn_mask.py`` reads), not the 82-sample production of
+``dataset_hdf5_v1``: the model takes 50-sample waveforms, and a file of another length stops at the first batch with an error. For the 82-sample
+files see ``train_boards_triggerless.py``. The network reads the first ``TIME_WINDOW`` = 32 samples of the 50 (no alignment on the pulse): that is
+what the FPGA hands to the core. The model still takes the whole 50-sample waveform as input and ignores the rest, so the statistics script is unchanged.
 
-Not reproduced: the random rotation of the gammas (``TriggerDataset(gamma_rotations=...)`` is not
-implemented yet); the NSB is shuffled by the dataset's random pixel roll.
+Not reproduced: the random rotation of the gammas (``TriggerDataset(gamma_rotations=(0, 120, 240))`` exists but is not used here, to stay close to
+the meeting); the NSB is shuffled by the dataset's random pixel roll.
 
 Requires the ``[hexcnn]`` extra. Run it:
 
@@ -132,6 +133,8 @@ def compile_model(model, lr):
 def pack(features, label):
     """((waveform, pedestal), {trigger: class, mask: pixels with light}) for ``model.fit``.
     ``label`` is ``(B,)`` (full camera) or ``(B, 3)`` (``split="board"``)."""
+    tf.debugging.assert_equal(tf.shape(features["waveform"])[-1], N_SAMPLES,
+                              message=f"this model takes {N_SAMPLES}-sample files (see the module docstring); these files have another length")
     wf = tf.reshape(tf.cast(features["waveform"], tf.uint16), (-1, N_PATCHES, N_SAMPLES))
     ped = tf.reshape(tf.cast(features["pedestal"], tf.int32), (-1, N_PATCHES))
     mask = tf.cast(features["true_image"] >= MASK_MIN_PE, tf.float32)

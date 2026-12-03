@@ -71,7 +71,7 @@ def tdscan(alpha, edges=EDGES, weights=RING_WEIGHTS, *, eps_xy=1, eps_t=2, share
     The defaults are the deployed TDSCAN. The other settings are those of the TensorFlow ``TDSCAN`` layer (``tdscan_chain.build_chain``), with the same results:
 
     * ``edges``: the edges of the ``score_quantizer``; the code of a sample is the number of edges it reaches (``searchsorted(..., side="right")``). ``None``: no
-      quantizer, the code is the sample itself.
+      quantizer, the code is the sample itself (kept as it is: integers stay integers, floats stay floats, as the layer reads them).
     * ``eps_xy``: the radius of the hexagon around the patch (1: the patch and its 6 neighbours; 2: 19 cells; 0: the patch alone). Cells outside the camera count 0.
     * ``eps_t``: the taps t - eps_t ... t + eps_t; samples outside the window count 0.
     * ``weights`` with ``share_neighbors=True``: one weight per ring (hex distance 0 = the patch, 1, ..., eps_xy) and per tap, ``(2 * eps_t + 1, eps_xy + 1)``, or flat in
@@ -92,7 +92,11 @@ def tdscan(alpha, edges=EDGES, weights=RING_WEIGHTS, *, eps_xy=1, eps_t=2, share
             f"(2 * eps_t + 1, K) = ({n_taps}, {n_cols}): one weight per slot of the hexagon and per tap"
         raise ValueError(f"{weights.size} weights given, the TDSCAN with eps_xy={eps_xy}, eps_t={eps_t}, share_neighbors={share_neighbors} needs {what}")
     weights = weights.reshape(n_taps, n_cols)
-    code = alpha.astype(np.int64) if edges is None else np.searchsorted(np.asarray(edges, dtype=float), alpha, side="right")
+    if edges is None:
+        code = alpha.astype(np.float64) if alpha.dtype.kind == "f" else alpha.astype(np.int64)     # a float trace is not truncated
+    else:
+        code = np.searchsorted(np.asarray(edges, dtype=float), alpha, side="right")
+    accumulator = np.float64 if code.dtype.kind == "f" else np.int64
 
     groups = [ring == r for r in range(eps_xy + 1)] if share_neighbors else [np.arange(len(ring)) == k for k in range(len(ring))]
     n_t = alpha.shape[-1]
@@ -109,7 +113,7 @@ def tdscan(alpha, edges=EDGES, weights=RING_WEIGHTS, *, eps_xy=1, eps_t=2, share
                 part = code[..., index[:, slot], :]
             else:
                 part = code[..., index[:, slot], :] * valid[:, slot, None]      # cells outside the camera count 0
-            summed = part.astype(np.int64) if summed is None else summed + part
+            summed = part.astype(accumulator) if summed is None else summed + part
         for tap in range(n_taps):
             shift = tap - eps_t                                                 # the score at t uses the codes at t + shift
             lo, hi = max(0, -shift), min(n_t, n_t - shift)

@@ -75,7 +75,7 @@ The options above together, with a binary cross-entropy. The protons are negativ
              callbacks=[ExactMetrics(raw_train.map(pack_eval), raw_val.map(pack_eval)), ParticleRates(raw_val.map(pack_particles))])
 
 What each event weighs in that loss: a gamma or a muon of the range, target 1 and weight 1; outside the range, weight 0 (it does not count in the loss: the model is free; its label stays 1 for the metrics); a NSB event, target 0 and
-weight 1; a proton, target 0 and its ``negative_weights``. ``examples/train_realnoise.py`` is this recipe as a script that runs, on real noise merged on the fly (:doc:`real_noise`). For a model that decides board by board (the n_pe of a shower is then counted
+weight 1; a proton, target 0 and its ``negative_weights``. ``examples/train_realnoise.py`` is this recipe as a script that runs, on real noise merged on the fly (``RealNoise``: not validated yet, do not use for now; :doc:`real_noise`). For a model that decides board by board (the n_pe of a shower is then counted
 on the patches each FPGA board owns) see :doc:`boards` and ``examples/train_hexcnn_boards_npe.py``.
 
 Exact metrics per epoch

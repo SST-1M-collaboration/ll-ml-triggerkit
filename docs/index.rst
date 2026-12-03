@@ -21,7 +21,7 @@ Where to start
    * - turn simtel files or real ``*.fits.fz`` files into HDF5
      - :doc:`conversion`
    * - put simulated gammas on real noise, as a file or when the batches are read
-     - :doc:`merge`, :doc:`real_noise`
+     - :doc:`merge`, :doc:`real_noise` (``RealNoise``: not validated yet, do not use for now)
    * - feed a training: files, labels, windows, targets
      - :doc:`dataset`
    * - weight the showers by their photoelectrons, reject or catch a type of particle, follow a training

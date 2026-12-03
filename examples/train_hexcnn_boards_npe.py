@@ -1,5 +1,7 @@
 """Train a per-board hex CNN on real noise: one decision per FPGA board, a range of n_pe, protons rejected, muons caught.
 
+WARNING: NOT VALIDATED YET: do not use RealNoise for now. The merge of simulated showers on real noise, its alignment and the efficiencies it gives are still being tested; train and evaluate on the simulated NSB (for example nsb_triggerless of dataset_hdf5_v1) instead. For the same per-board recipe on the simulated NSB, see train_boards_triggerless.py.
+
 The recipe of ``docs/boards.rst`` as a script that runs. "Per board" means three things: the camera is split between the 3 FPGA boards (B1X, B2X, B3X); ONE network with shared weights
 reads the three of them; and a shower is counted PER BOARD, on the patches the board owns. The data is simulated showers merged on the fly with real night-sky noise: nothing is written.
 

@@ -70,8 +70,8 @@ if DETERMINISTIC:
     tf.config.experimental.enable_op_determinism()
 files = {kind: sorted(glob.glob(f"{DATASET}/{kind}/*.hdf5"))[SKIP.get(kind, 0):] for kind in ("gammas", "protons", "muons")}   # without the first SKIP files
 nsb = NsbSet(
-    glob.glob(f"{DATASET}/nsb_triggerless/train/*.hdf5"),     # the NSB windows to train on
-    val=glob.glob(f"{DATASET}/nsb_triggerless/val/*.hdf5"),   # the NSB windows to validate on (nsb_triggerless/test stays for the statistics)
+    sorted(glob.glob(f"{DATASET}/nsb_triggerless/train/*.hdf5")),     # the NSB windows to train on (sorted: the same order on every machine)
+    val=sorted(glob.glob(f"{DATASET}/nsb_triggerless/val/*.hdf5")),   # the NSB windows to validate on (nsb_triggerless/test stays for the statistics)
 )
 dataset = TriggerDataset(
     Simulation(gamma=files["gammas"], proton=files["protons"], muon=files["muons"], nsb=nsb),  # where each type of event comes from

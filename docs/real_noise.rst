@@ -1,6 +1,12 @@
 Simulated gammas on real noise, merged on the fly: ``RealNoise``
 ================================================================
 
+.. warning::
+
+   **Not validated yet: do not use** ``RealNoise`` **for now.** The merge of simulated showers on real noise, its alignment and the efficiencies it gives
+   are still being tested. Train and evaluate on the simulated NSB instead (for example ``nsb_triggerless`` of ``dataset_hdf5_v1``, see :doc:`dataset`).
+   This page describes the code as it is, for those who work on its validation.
+
 :doc:`merge` writes one file for each pair (simulated gammas, real files): ten real nights mean ten copies of the same gammas. :class:`triggerkit.data.RealNoise`
 does the same addition when the batches are read, so nothing is stored: the real noise is a pool of events held in memory, and every simulated gamma is added to one of
 them.

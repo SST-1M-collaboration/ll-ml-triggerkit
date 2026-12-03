@@ -6,7 +6,7 @@ logits (the event fires if ANY board fires), followed by a threshold. There is n
 here: events are labelled gamma / NSB as in every other stats script, and tau is tuned once to
 ``TARGET_RATE_HZ`` on the reference NSB, then frozen for every fold.
 
-    python examples/stats_hexcnn_mask.py MODEL.keras [--data-root DIR] [--output FOLDER] [--quick]
+    python examples/stats_hexcnn_mask.py MODEL.keras --data-root DIR [--output FOLDER] [--quick]
 
 The event model (two-head model -> max over boards -> threshold) is saved next to MODEL.keras as
 MODEL_event_model.keras. ``--quick`` caps every fold to a few events, to check that the script runs.

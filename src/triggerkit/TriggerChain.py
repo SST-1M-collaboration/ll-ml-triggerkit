@@ -513,7 +513,7 @@ class TriggerChain:
             loss=loss,
             metrics=[tf.keras.metrics.Recall(name="gamma_recall"),
                     tf.keras.metrics.BinaryAccuracy(name="accuracy"),
-            # NSBRateHz(window_size_ns=self.window_size, name="nsb_hz", hard=True),
+            # NSBRateHz(window_size_sec=self.window_size, name="nsb_hz", hard=True),
             # TauMetric(self.model.get_layer("trainable_threshold"), name="tau"),
             ])
 
@@ -621,8 +621,8 @@ class TriggerChain:
         epochs=100,
         batch_size=4096,
         percent_validation=0.2,
-        n_pe_max_train = 350,
-        n_pe_max_val = 350,
+        n_pe_max_train = None,
+        n_pe_max_val = None,
         n_pe_min_train = None,
         n_pe_min_val = None,
         tel_id_only = 1,
@@ -645,7 +645,8 @@ class TriggerChain:
     ``dataset``: a :class:`~triggerkit.data.dataset.TriggerDataset`. It decides everything about the data (files, split, caps, n_pe cuts, weighting, rotations), and the
     arguments ``batch_size`` to ``load_ram`` below are then NOT used. Without it, a default dataset is made from the files of the chain with those arguments
     (seed 1337): ``batch_size``, ``percent_validation``, ``n_pe_min_train`` / ``n_pe_max_train`` / ``n_pe_min_val`` / ``n_pe_max_val`` (the gammas kept),
-    ``tel_id_only``, ``max_gamma_samples_*`` / ``max_nsb_samples_*`` (caps per split) and ``load_ram``.
+    ``tel_id_only``, ``max_gamma_samples_*`` / ``max_nsb_samples_*`` (caps per split) and ``load_ram``. No n_pe cut by default, as ``TriggerDataset``
+    (before 0.3.0 the default was ``n_pe_max_train = n_pe_max_val = 350``: pass them to train as before).
 
     With ``TriggerDataset(npe_weighting=...)`` the label given to the loss is ``features["npe_channels"]``, ``(B, 4)``: use a weighted loss.
 
@@ -863,8 +864,8 @@ class TriggerChain:
         epochs=100,
         batch_size=32,
         percent_validation=0.2,
-        n_pe_max_train = 350,
-        n_pe_max_val = 350,
+        n_pe_max_train = None,
+        n_pe_max_val = None,
         n_pe_min_train = None,
         n_pe_min_val = None,
         tel_id_only = 1,
@@ -879,7 +880,8 @@ class TriggerChain:
     ):
     # check the folder exist
     """Train the chain to reproduce the true image of each event (photoelectrons per pixel of the input; zeros for the NSB) instead of a label, after
-    :meth:`compile_chain_autoencoder`. The arguments are those of :meth:`train_chain`, without ``dataset``, ``verbose`` and ``count_samples``: the files of the chain are read directly.
+    :meth:`compile_chain_autoencoder`. The arguments are those of :meth:`train_chain`, without ``dataset``, ``verbose`` and ``count_samples``: the files of the chain are read directly
+    (no n_pe cut by default; 350 before 0.3.0).
     """
     if not os.path.exists(output_folder):
         os.makedirs(output_folder)
@@ -1932,6 +1934,16 @@ class TriggerChain:
 
     Returns ``(tau, predicted_rate_hz)``. Despite its name, ``tolerance_hz`` is a
     PERCENTAGE of the target rate (2 -> +-2 %), kept for backward compatibility.
+
+    Which NSB events, mind the defaults: ``nsb_skip_original_events=True, nsb_roll_copies=1`` tune tau on ONE COPY of each NSB event whose patch index is
+    rolled by one (patch p gets the trace of patch p - 1), NOT on the events themselves. ``compute_statistics`` and ``TriggerCascade`` measure the rate on
+    the original events, so the tau found with the defaults gives a rate close to, but not exactly, the target in their files. To tune on the very events
+    the statistics read, pass ``nsb_skip_original_events=False, nsb_roll_copies=0`` (what ``examples/stats_patch7.py`` and ``stats_tdscan.py`` do).
+    ``nsb_roll_copies=0`` with the default skip reads no event at all: a message is printed and ``(None, None)`` is returned.
+
+    The rate is ``fraction of windows that fire / self.window_size`` (``num_samples x 4 ns``): right for a triggerless NSB. For a NSB made by a trigger
+    (``NsbSet(align="given", made_by=dict(rate_hz=...))``) the statistics files use another time base (``StatsFile.nsb_window_sec``): set the threshold
+    from the statistics file there (``StatsFile.threshold_for_nsb_rate``), not with this method.
     """
     cfg = SimTelTFDatasetConfig(
         batch_size=batch_size,

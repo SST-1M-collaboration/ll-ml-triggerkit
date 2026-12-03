@@ -39,7 +39,7 @@ PYTHONPATH=src sphinx-build -b html docs docs/_build/html          # then open d
 | You want to | Page | Start from |
 |---|---|---|
 | turn simtel or real `*.fits.fz` files into HDF5 | `docs/conversion.rst` | `triggerkit-convert --help` |
-| put simulated gammas on real noise | `docs/merge.rst`, `docs/real_noise.rst` | `triggerkit-merge --help`, `examples/train_realnoise.py` |
+| put simulated gammas on real noise (**`RealNoise`: not validated yet, do not use**) | `docs/merge.rst`, `docs/real_noise.rst` | `triggerkit-merge --help`, `examples/train_realnoise.py` |
 | train a TDSCAN or a CNN | `docs/dataset.rst`, `docs/training.rst` | `examples/train_tdscan.py`, `examples/train_hexcnn_boards.py` |
 | weight by n_pe, reject protons, catch muons | `docs/training.rst` | `examples/train_realnoise.py` |
 | the same, board by board (B1X, B2X, B3X), with the split of the camera explained | `docs/boards.rst` | `examples/train_hexcnn_boards_npe.py` |
@@ -58,7 +58,7 @@ What each script of `examples/` shows: `docs/examples.rst`.
 * `compute_statistics` writes one `stats_v2` file per run: the events once (`/events`), what each fold's chain made of them (`/scores`), the
   denominators (`/sources`), and `/description` (a free text, the run's UUID, date and time, machine, versions). It stores **no threshold and no
   NSB rate**: read it with `triggerkit.Statistics.stats_file.StatsFile` and choose the threshold there (`efficiency(..., threshold=)`,
-  `threshold_for_nsb_rate(fold, 50_000)`). Plan and status of the rework: `docs/refonte_82_bins.md`.
+  `threshold_for_nsb_rate(fold, 50_000)`).
 
 ## Viewer: browse the events of a simtel file
 
@@ -273,6 +273,9 @@ It needs protozfits (real data), eventio and scipy together: run it in the sst1m
 simulation, and that the gain of the simulated telescope is the one of the camera.
 
 ## Simulated gammas on real noise, on the fly
+
+> **Warning: not validated yet, do not use `RealNoise` for now.** The merge on real noise, its alignment and the efficiencies it gives are still
+> being tested. Train and evaluate on the simulated NSB instead (e.g. `nsb_triggerless` of `dataset_hdf5_v1`).
 
 `triggerkit-merge` writes a file per (gammas, real files) pair. `triggerkit.data.RealNoise` does the same addition when the batches are read, so the gammas are never stored
 again for another real file: convert each real file once with `triggerkit-convert --waveform r0 --pedestal-only` (the raw pixels and their pedestal, 78 kB per event, of the pedestal events only: about 70 MB for a night; without `--pedestal-only` the whole night is written, 940 MB), the

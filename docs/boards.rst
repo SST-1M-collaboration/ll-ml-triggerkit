@@ -107,6 +107,11 @@ The other settings
 
 All are arguments of ``TriggerDataset`` unless said otherwise.
 
+.. warning::
+
+   The parts of this page on real noise (``RealNoise``, ``examples/train_hexcnn_boards_npe.py``) describe code that is **not validated yet: do not use it
+   for now**. Train on the simulated NSB, as ``examples/train_boards_triggerless.py`` does.
+
 ``split="board"``: the label is ``(B, 3)`` instead of ``(B,)`` and ``features["true_image"]`` is added (written by the conversion of any simulation, with or without ``--true-signal``: :doc:`conversion`). A weighting then reads the p.e. of each
 board instead of the event's ``n_pe``::
 

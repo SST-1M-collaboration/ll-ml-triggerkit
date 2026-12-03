@@ -204,7 +204,7 @@ Pitfalls
 * **A chain given fewer samples than 50.** The file's ``window_sec`` is then ``samples x 4 ns`` (64 ns for 16 samples), and the printed rates are per
   64 ns window, which is 3 times what the same windows would give per 200 ns. The convention of the project is 200 ns: read the rate from the scores
   yourself (fraction of windows x 200 ns). The CNNs of the cascade avoid it because their upstream window is the TDSCAN's 200 ns.
-* **The NSB of a cascade is the NSB the model trained on** (``tdscan50k``, 80 % training, 20 % validation) unless another one is chosen: a model that
-  learned those noise windows would look better than it is. The triggerless NSB (``--nsb triggerless``) is the unseen one.
+* **Evaluate on a NSB the model did not train on.** A model evaluated on the noise windows it learned would look better than it is: give the statistics
+  a NSB kept out of the training (for ``dataset_hdf5_v1``, ``nsb_triggerless/test``; for a cascade trained on ``tdscan50k``, the other ``tdscan50k`` file).
 * **``--quick`` runs** read 300 events per type and fold: they check that everything runs, their percentages mean nothing.
 * **Compare runs read in the same order** (see above), and with the same gamma files (the test set that no training reads).

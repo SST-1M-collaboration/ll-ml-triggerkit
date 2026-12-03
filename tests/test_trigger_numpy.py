@@ -82,6 +82,17 @@ def test_one_lit_sample_gives_the_weight_of_its_ring_and_tap(eps_xy, eps_t):
     np.testing.assert_array_equal(score, expected)
 
 
+def test_without_quantizer_a_float_trace_is_not_truncated():
+    """edges=None reads the samples as they are, as the TensorFlow layer does: 2.75 counts 2.75 (it was truncated to 2)."""
+    a = np.zeros((sst1m.N_PATCHES, 9))
+    a[200, 4] = 2.75
+    weights = np.zeros((5, 2))
+    weights[2, 0] = 1.0                                                                  # the patch itself, tap t
+    code, score = tn.tdscan(a, edges=None, weights=weights)
+    assert code[200, 4] == 2.75 and score[200, 4] == 2.75
+    assert tn.tdscan(a.astype(np.int64), edges=None, weights=weights)[0].dtype == np.int64     # integers stay integers
+
+
 def test_one_weight_per_slot_without_sharing():
     """share_neighbors=False: the lit patch p contributes to q the weight of the slot where p sits in the hexagon of q (sst1m.tdscan_neighbors)."""
     eps_xy, eps_t, p, t0 = 2, 1, 200, 5
