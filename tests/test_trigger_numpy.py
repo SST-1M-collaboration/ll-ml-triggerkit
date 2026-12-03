@@ -46,6 +46,103 @@ def test_tdscan_scores_follow_the_definition():
     assert np.array_equal(score * 128, np.rint(score * 128))                  # the deployed weights make the score an exact multiple of 1/128
 
 
+def _rings_around(patch, eps_xy):
+    """The patches at hex distance 0, 1, ..., eps_xy from ``patch``, built from the patch7 clusters only (independent of the TDSCAN neighbour tables)."""
+    clusters = sst1m.patch7_clusters()
+    rings, seen = [{patch}], {patch}
+    for _ in range(eps_xy):
+        nxt = {q for p in rings[-1] for q in clusters[p][1:]} - seen
+        rings.append(nxt)
+        seen |= nxt
+    return rings
+
+
+def test_the_explicit_deployed_settings_are_the_defaults():
+    a = alpha(3)
+    default = tn.tdscan(a)
+    explicit = tn.tdscan(a, tn.EDGES, tn.RING_WEIGHTS, eps_xy=1, eps_t=2, share_neighbors=True)
+    assert np.array_equal(default[0], explicit[0]) and np.array_equal(default[1], explicit[1])
+    assert np.array_equal(tn.tdscan(a, weights=tn.RING_WEIGHTS.reshape(5, 2))[1], default[1])        # the weights flat or (taps, rings)
+
+
+@pytest.mark.parametrize("eps_xy, eps_t", [(0, 2), (1, 1), (2, 1), (2, 3)])
+def test_one_lit_sample_gives_the_weight_of_its_ring_and_tap(eps_xy, eps_t):
+    """A single code 1 at (patch p, sample t0): the score of patch q at sample t is the weight of (tap t0 - t + eps_t, ring = distance from q to p), 0 beyond eps_xy."""
+    n_taps, p, t0, n_t = 2 * eps_t + 1, 200, 10, 21
+    weights = np.arange(1, n_taps * (eps_xy + 1) + 1, dtype=float).reshape(n_taps, eps_xy + 1)   # all different: a wrong tap or ring shows
+    a = np.zeros((sst1m.N_PATCHES, n_t))
+    a[p, t0] = 1
+    code, score = tn.tdscan(a, edges=None, weights=weights, eps_xy=eps_xy, eps_t=eps_t)
+    assert np.array_equal(code, a)                                                       # edges=None: the sample is the code
+    expected = np.zeros_like(score)
+    for ring, patches in enumerate(_rings_around(p, eps_xy)):
+        for q in patches:
+            for tap in range(n_taps):
+                expected[q, t0 - (tap - eps_t)] = weights[tap, ring]                     # the score at t reads the code at t + (tap - eps_t)
+    np.testing.assert_array_equal(score, expected)
+
+
+def test_one_weight_per_slot_without_sharing():
+    """share_neighbors=False: the lit patch p contributes to q the weight of the slot where p sits in the hexagon of q (sst1m.tdscan_neighbors)."""
+    eps_xy, eps_t, p, t0 = 2, 1, 200, 5
+    table = sst1m.tdscan_neighbors(eps_xy)
+    weights = np.arange(1, 3 * table.shape[1] + 1, dtype=float).reshape(3, table.shape[1])
+    a = np.zeros((sst1m.N_PATCHES, 11))
+    a[p, t0] = 1
+    _, score = tn.tdscan(a, edges=None, weights=weights, eps_xy=eps_xy, eps_t=eps_t, share_neighbors=False)
+    for q in range(sst1m.N_PATCHES):
+        slots = np.flatnonzero(table[q] == p)
+        for tap in range(3):
+            assert score[q, t0 - (tap - eps_t)] == (weights[tap, slots[0]] if len(slots) else 0)
+    assert np.count_nonzero(score) == 3 * len(set().union(*_rings_around(p, eps_xy)))         # 3 taps for every patch within eps_xy of p, nothing else
+
+
+def test_a_wrong_number_of_weights_is_refused_with_the_expected_shape():
+    a = alpha(4)
+    with pytest.raises(ValueError, match=r"\(5, 3\): one weight per ring"):
+        tn.tdscan(a, eps_xy=2)                                                           # the 10 deployed weights do not fit eps_xy=2
+    with pytest.raises(ValueError, match=r"\(5, 7\): one weight per slot"):
+        tn.tdscan(a, share_neighbors=False)
+    with pytest.raises(ValueError, match=">= 0"):
+        tn.tdscan(a, eps_t=-1)
+
+
+def test_the_register_takes_the_same_settings():
+    a = alpha(5)
+    w = np.arange(-7, 8).reshape(5, 3) / 128                                             # multiples of 1/128: exact in register units
+    assert np.array_equal(tn.tdscan_register(a, weights=w, eps_xy=2), np.rint(tn.tdscan(a, weights=w, eps_xy=2)[1] * 128).astype(np.int16))
+
+
+TDSCAN_SETTINGS = [(1, 2, True), (0, 2, True), (2, 1, True), (2, 2, True), (1, 1, False), (2, 2, False), (0, 1, False)]
+
+
+@pytest.mark.parametrize("eps_xy, eps_t, share", TDSCAN_SETTINGS)
+@pytest.mark.parametrize("quantizer", [True, False])
+def test_numpy_tdscan_is_the_tensorflow_layer(eps_xy, eps_t, share, quantizer):
+    """The same scores as the TensorFlow ``TDSCAN`` layer (the stage of the chains) for every setting: identical with power-of-2 weights, within float32 otherwise."""
+    tf = pytest.importorskip("tensorflow")
+    from ctapipe.instrument import CameraGeometry
+    from triggerkit.Stages.TDSCAN import TDSCAN, getTDSCANNeighbors
+
+    g = CameraGeometry.make_rectangular(4, 4)
+    geom = CameraGeometry(name="DigiCam", pix_id=g.pix_id, pix_x=g.pix_x, pix_y=g.pix_y, pix_area=g.pix_area, pix_type=g.pix_type)
+    layer = TDSCAN(getTDSCANNeighbors(eps_xy, "DigiCam", sst1m.N_PATCHES), eps_t=eps_t, eps_xy=eps_xy, filters=1, share_neighbors=share, input_geometry=geom)
+    layer.build((None, sst1m.N_PATCHES, 20))
+    shape = layer.kernel_rings.shape[:2] if share else layer.kernel.shape[:2]
+    rng = np.random.default_rng(eps_xy * 10 + eps_t)
+    events = np.stack([alpha(s) for s in range(3)])
+    edges = tn.EDGES if quantizer else None
+    code = tn.tdscan(events, edges, np.zeros(shape), eps_xy=eps_xy, eps_t=eps_t, share_neighbors=share)[0]
+    for exact, weights in ((True, 2.0 ** rng.integers(-7, 0, shape) * rng.choice([-1, 1], shape)), (False, rng.normal(0, 1, shape))):
+        layer.set_weights_from_params(share_weights=share, ring_weights=weights, kernel_weights=weights)
+        expected = np.asarray(layer(tf.constant(code, tf.float32)))[..., 0]
+        score = tn.tdscan(events, edges, weights, eps_xy=eps_xy, eps_t=eps_t, share_neighbors=share)[1]
+        if exact:
+            np.testing.assert_array_equal(score, expected)
+        else:
+            np.testing.assert_allclose(score, expected, rtol=1e-5, atol=1e-3)
+
+
 def test_stage_types_hold_their_values():
     a = np.full((sst1m.N_PATCHES, 6), 255)
     alpha8, beta16, gamma16 = stages_table.stages_of(a)

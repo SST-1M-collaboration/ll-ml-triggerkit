@@ -100,3 +100,121 @@ Other knobs
    each training gamma gets one of these rotations at random, redrawn at every pass (the camera is 3-fold symmetric). It is a pixel permutation of the waveform, the pedestal, ``true_image``, ``peak_time`` and ``true_signal`` (432 patches, or the 1296 pixels of a raw r0). The NSB and the other showers are not turned, except on a :doc:`real_noise` (every row is turned). The validation is not turned. The truth features ``azimuth``, ``xcore`` and ``ycore`` are not turned (``triggerkit-convert --rotations`` and ``triggerkit-merge --rotations`` turn the truth when they write a file).
 ``gated_by``
    cascade training: keep only the events one or more frozen upstream chains fire on.
+
+Reading the files yourself: patch7 and the TDSCAN
+-------------------------------------------------
+
+For your own pipeline (numpy, PyTorch, anything), without ``TriggerDataset``: read the FADC output ``r0alpha`` with h5py, then compute the two trigger stages
+with :mod:`triggerkit.camera.trigger_numpy`. They come out before any threshold, as ``triggerkit-convert --stages`` would write them (``dataset_hdf5_v1`` was
+converted without it).
+
+.. code-block:: python
+
+   import glob
+
+   import hdf5plugin  # noqa: F401  needed to read the compressed tables
+   import h5py
+   import numpy as np
+   from triggerkit.camera import trigger_numpy as tn
+
+   DATASET = "/media/ssd/DATASET_SST1M/dataset_hdf5_v1"
+
+   # The TDSCAN configuration, here the deployed one. Change it to try another (the thresholds must then be set again).
+   EDGES_RANGE, EDGES_BITS = (16, 128), 4                               # score_quantizer: 2**4 - 1 = 15 edges from 16 to 128
+   EDGES = np.linspace(*EDGES_RANGE, 2 ** EDGES_BITS - 1).astype(int)   # 16, 24, ..., 128: each sample becomes a code 0..15
+   RING_WEIGHTS = np.array([   # (centre, each of the 6 neighbours) for the codes at t-2 ... t+2, in multiples of 1/128
+        2 ** -1, -2 ** -7,     # t-2
+       -2 ** -1, -2 ** -5,     # t-1
+       -2 ** -1, -2 ** -3,     # t
+        2 ** -1,  2 ** -4,     # t+1
+        2 ** -1,  2 ** -2,     # t+2
+   ])
+
+   PATCH7_THRESHOLD = 223    # patch7 fires when a sum reaches 223          (about 50 kHz of NSB)
+   TDSCAN_THRESHOLD = 1037   # the TDSCAN fires above 1037, register units  (about 50 kHz of NSB, deployed configuration)
+
+   # 1. Read 256 events of a gamma file. The tables hold the same events, in the same order.
+   path = sorted(glob.glob(f"{DATASET}/gammas/*.hdf5"))[0]
+   with h5py.File(path, "r") as f:
+       alpha = f["r0alpha/event/telescope/tel_001"]["waveform"][:256]                 # (256, 432, 82) uint8: FADC output of the 432 patches
+       energy = f["simulation/event/subarray/shower"]["true_energy"][:256]           # (256,) TeV
+       n_pe = f["simulation/event/telescope/images/tel_001"]["true_image"][:256]     # (256, 432) true p.e. per patch, without NSB
+
+   # 2. The trigger stages, per patch and per sample.
+   beta = tn.patch7_sums(alpha)                                              # (256, 432, 82) patch7 sums         (r0beta)
+   gamma = tn.tdscan_register(alpha, edges=EDGES, weights=RING_WEIGHTS)      # (256, 432, 82) TDSCAN score x 128  (r0gamma)
+
+   # 3. The decisions, and the first sample at which the TDSCAN fires.
+   patch7_fired = (beta >= PATCH7_THRESHOLD).any(axis=(1, 2))      # (256,)
+   fires_at = (gamma > TDSCAN_THRESHOLD).any(axis=1)                # (256, 82): some patch above the threshold
+   tdscan_fired = fires_at.any(axis=1)                              # (256,)
+   t_trig = fires_at.argmax(axis=1)                                 # first sample that fires (0 when none: use tdscan_fired)
+
+   # 4. A window of 16 samples starting 4 before the trigger, for the events that fired.
+   start = np.clip(t_trig - 4, 0, 82 - 16)
+   windows = np.array([a[:, s:s + 16] for a, s in zip(alpha, start)])[tdscan_fired]   # (n fired, 432, 16)
+
+Good to know:
+
+* The event type is the folder (``gammas/``, ``protons/``, ``muons/``, ``nsb_triggerless/``). An NSB file has a shower table and a true image too, filled with
+  placeholders (energy 0.0001 TeV, negative ``true_image``): do not read them as a shower.
+* The thresholds were set on whole 82-sample windows. On a shorter window, the same threshold gives a lower rate.
+* ``tdscan`` computes in float64, about 280 kB per event: read a big file in chunks of a few hundred events.
+* ``tn.tdscan(alpha, edges=EDGES, weights=RING_WEIGHTS)`` returns ``(code, score)``: the input codes and the score in threshold units (``gamma / 128``, threshold
+  ``1037 / 128``). ``tdscan_register`` rounds ``score x 128``: exact for weights in multiples of 1/128 (as the FPGA); for other weights use the score.
+* Without ``edges`` and ``weights``, both use the deployed configuration. They take the other settings of the TDSCAN too, with the same results as the
+  TensorFlow chain: ``eps_xy`` (radius of the hexagon), ``eps_t`` (taps t - eps_t ... t + eps_t), ``share_neighbors=False`` (one weight per cell of the hexagon),
+  ``edges=None`` (no input quantizer). For example ``tn.tdscan(alpha, weights=np.ones((3, 3)), eps_xy=2, eps_t=1)``: one weight per ring (0, 1, 2) and per tap.
+
+*Checked on dataset_hdf5_v1 (2026-12-03):* ``beta`` and ``gamma`` are identical to the TensorFlow chains of the package and to ``--stages`` on all 432 x 82 values of
+512 events. On 20 000 windows of ``nsb_triggerless/test``, the TDSCAN fires on 341 (52 kHz) and patch7 on 307 (47 kHz), against 49.9 and 48.2 kHz in the statistics
+scripts: within the statistical error.
+
+The same with the TensorFlow chains
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The chains of the package give exactly the same numbers. Use them for large volumes (they run on the GPU) or to keep a stage inside a Keras model (to train it,
+or to put it in front of a network). A chain is built from files, which only give it the camera geometry and the number of samples; cut its model at the stage
+to get the values before the maximum and the threshold. Continuing the snippet above:
+
+.. code-block:: python
+
+   import sys
+
+   import tensorflow as tf
+   from triggerkit.TriggerChain import TriggerChain
+
+   sys.path.insert(0, "ll-ml-triggerkit/examples")   # tdscan_chain.py is an example script, not part of the package
+   import tdscan_chain
+
+   files = sorted(glob.glob(f"{DATASET}/gammas/*.hdf5"))[:1]
+   nsb = glob.glob(f"{DATASET}/nsb_triggerless/test/*.hdf5")
+
+   # The TDSCAN chain with the configuration above, and its model cut after the TDSCAN.
+   chain, tdscan, threshold = tdscan_chain.build_chain(
+       files, nsb,
+       edges_range=EDGES_RANGE, edges_num_bit=EDGES_BITS,    # the same 15 edges as EDGES
+       ring_weights=RING_WEIGHTS,
+       tau=TDSCAN_THRESHOLD / 128,                           # the threshold of chain.model, in score units
+   )
+   tdscan_model = tf.keras.Model(chain.model.input, tdscan.output)
+
+   # A patch7 chain, and its model cut after the sums.
+   patch7 = TriggerChain(files, simtel_nsb_path=nsb)
+   sums = patch7.add_stage("digital_sum", mode="patch7")
+   patch7.compile_chain()
+   patch7_model = tf.keras.Model(patch7.model.input, sums.output)
+
+   x = alpha.astype(np.uint16)                                       # the chains take uint16
+   score = tdscan_model.predict(x, batch_size=256, verbose=0)[..., 0]
+   gamma = np.rint(score * 128).astype(np.int16)                     # (256, 432, 82), as tn.tdscan_register
+   beta = patch7_model.predict(x, batch_size=256, verbose=0)[..., 0].astype(np.int64)
+
+   fired = chain.model.predict(x, verbose=0)[:, 0] > 0.5            # the whole chain: max over camera and samples, then the threshold
+
+Steps 3 and 4 of the snippet above then apply unchanged. ``build_chain`` takes the other knobs of the TDSCAN too (``eps_xy``, ``eps_t``, ``share_neighbors``,
+``edges_func`` for edges that are not evenly spaced, ``edges_func=None`` for no input quantizer): see ``examples/tdscan_chain.py``.
+
+*Checked on dataset_hdf5_v1 (2026-12-03), the two blocks as written:* ``beta``, ``gamma`` and ``fired`` of TensorFlow are identical to the numpy ones, with the
+deployed configuration (which also equals the defaults of ``trigger_numpy``) and with a changed one (edges 20 ... 132, weight of the neighbours at t+1 2^-3). On
+20 000 NSB windows, the two stages take 4.5 s on the GPU against 61 s in numpy on the CPU.

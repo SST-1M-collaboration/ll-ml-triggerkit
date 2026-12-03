@@ -159,7 +159,8 @@ class TriggerDataset:
         ``"board"``: per-board labels ``(B, 3)`` instead of one label per event (see above).
     board_n_pe_min : float
         With ``split="board"``: minimum true p.e. on a board's own patches for a gamma to
-        count as a positive for that board.
+        count as a positive for that board. It sets the ``(B, 3)`` labels only: a loss that reads
+        ``features["npe_channels"]`` (``npe_weighting``) does not read it.
     npe_weighting : NpeWeighting or None
         Adds ``features["npe_channels"]`` (see above). ``None``: nothing is added.
     window : Window, Fixed, Full or None
