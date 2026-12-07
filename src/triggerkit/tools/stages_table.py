@@ -3,8 +3,8 @@
 ``/r0_stages/event/telescope/tel_NNN``, one row per written event, three (432, T) arrays on the time axis of the waveform of the file:
 
 * ``alpha`` uint8: the FADC output (the same numbers as the ``r0alpha`` waveform: kept here so the three stages sit together);
-* ``beta`` uint16: the patch7 sums of ``alpha`` (``triggerkit.camera.trigger_numpy.patch7_sums``), BEFORE any threshold, up to 7 x 255 = 1785;
-* ``gamma`` int16: the score of the deployed TDSCAN in REGISTER units, ``score * 128`` (``trigger_numpy.tdscan_register``), BEFORE any threshold; divide by 128 for the
+* ``beta`` uint16: the patch7 sums of ``alpha`` (:func:`beta`: sst1mpipe's ``cluster_7_matrix``), BEFORE any threshold, up to 7 x 255 = 1785;
+* ``gamma`` int16: the score of the deployed TDSCAN in REGISTER units, ``score * 128`` (:func:`gamma`: sst1mpipe's ``TriggerTDSCANEmulator``), BEFORE any threshold; divide by 128 for the
   score units of the thresholds of the simulations (8.109374 = 50 kHz), compare with the register value of the camera (2050 on the real data of 2026-10-26).
 
 In the first conversion scripts these were the three channels of ``r0`` (``waveform (3, 432, T)``); a threshold made ``beta`` boolean and 8 bits could not hold them. Here each
@@ -15,17 +15,28 @@ import os
 
 import numpy as np
 
-from triggerkit.camera import sst1m, trigger_numpy
+from triggerkit.camera import sst1m
 
 GROUP = "/r0_stages/event/telescope"
 TITLE = ("alpha = FADC output (uint8), beta = patch7 sums of alpha (uint16), gamma = TDSCAN score x 128 (int16, register units); the last two BEFORE any threshold "
-         "(triggerkit.camera.trigger_numpy)")
+         "(sst1mpipe: DigiCam.cluster_7_matrix, TriggerTDSCANEmulator)")
+
+
+def beta(alpha):
+    """(432, T) int64, the patch7 sums of one event's FADC output ``alpha`` (432, T), not clipped: sst1mpipe's ``DigiCam.cluster_7_matrix.dot``."""
+    return sst1m.digicam().cluster_7_matrix.dot(np.asarray(alpha).astype(np.int64))
+
+
+def gamma(alpha):
+    """(432, T) int16, the deployed TDSCAN score of one event's FADC output ``alpha`` (432, T) in register units (``score * 128``, exact: the weights are multiples of
+    1/128): sst1mpipe's ``TriggerTDSCANEmulator`` (floating point, :func:`triggerkit.camera.sst1m.tdscan_emulator`)."""
+    return np.rint(sst1m.tdscan_emulator().scores(np.asarray(alpha)) * sst1m.SCORE_UNIT).astype(np.int16)
 
 
 def stages_of(alpha):
     """``(alpha uint8, beta uint16, gamma int16)`` of one event's FADC output ``alpha`` (432, T)."""
     alpha = np.asarray(alpha)
-    return alpha.astype(np.uint8), trigger_numpy.patch7_sums(alpha).astype(np.uint16), trigger_numpy.tdscan_register(alpha)
+    return alpha.astype(np.uint8), beta(alpha).astype(np.uint16), gamma(alpha)
 
 
 def stack_of(alpha):

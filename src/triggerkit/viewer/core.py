@@ -9,13 +9,13 @@ from dataclasses import dataclass, field
 import numpy as np
 from eventio.simtel import SimTelFile
 
-from triggerkit.camera import fadc, simtel_blocks, sst1m, trigger_numpy
-from triggerkit.camera.trigger_numpy import EDGES, RING_WEIGHTS  # noqa: F401 (re-exported)
+from triggerkit.camera import simtel_blocks, sst1m
+from triggerkit.tools.stages_table import beta
 from triggerkit.camera.true_signal import (CONFIG_DIRS, DATA, DEFAULT_PULSE, TrueSignalModel, draw_spe, find_data, fine_signal, fit_offset, load_pulse,  # noqa: F401 (re-exported)
                                             load_spe, sample_signal, sim_config)
 
 
-# the edges and ring weights of the deployed TDSCAN, and the numpy stages themselves, are in triggerkit.camera.trigger_numpy (shared with the converter)
+# the FADC, patch7 and the deployed TDSCAN are sst1mpipe's (TriggerEmulator._compute_trigger_traces, DigiCam.cluster_7_matrix, TriggerTDSCANEmulator: triggerkit.camera.sst1m.tdscan_emulator)
 THR_50KHZ, THR_500KHZ = 8.109374, 6.999999
 P7_THR_50KHZ, P7_THR_500KHZ = 222, 198          # patch7 dsum_threshold of the simulated productions (strict >)
 
@@ -76,26 +76,6 @@ def make_camera(sim: SimTelFile, tel: int) -> Camera:
     return Camera(x, y, float(cs["effective_focal_length"]), pitch, th + np.pi / 6, groups, pix2patch, tri_index, n)
 
 
-# ----------------------------------------------------------------------------- TDSCAN (offline)
-def r0alpha(raw, baseline, cam: Camera):
-    """FADC output as the hardware computes it (docs/PROJECT_CONTEXT.md section 5): sample - floor(baseline) (signed),
-    upper clip 4095, signed sum of the 3 pixels of each triplet, clipped to [0, 255]. returns [432, ns] (the R0alpha)"""
-    return fadc.triplet_sums(raw, np.floor(baseline))        # triggerkit's FADC; the group order is patch_sw_id, the order of triplet_sums
-
-
-def tdscan_score(PT, cam: Camera, edges=EDGES, weights=RING_WEIGHTS):
-    """TDSCAN offline from the R0alpha triplets PT [P, ns]: score_quantizer code (number of edges reached, 0..15), neighbour
-    codes summed, weighted over taps t-2..t+2 (no shaping filter). returns (code [P, ns], score [P, ns]). ``triggerkit.camera.trigger_numpy.tdscan``;
-    ``cam`` is kept for the callers, the neighbours are those of the SST-1M camera tables."""
-    return trigger_numpy.tdscan(PT, edges, weights)
-
-
-def patch7_sums(PT, cam: Camera):
-    """patch7: for every trigger patch, sum (not clipped) of the R0alpha triplets of its cluster (central triplet + its
-    neighbours, 7 inside the camera). returns [P, ns]. ``triggerkit.camera.trigger_numpy.patch7_sums``."""
-    return trigger_numpy.patch7_sums(PT)
-
-
 # the true-signal model (sim_telarray configuration, pulse, SPE, timing) lives in triggerkit.camera.true_signal, shared with the converter
 
 # ----------------------------------------------------------------------------- events
@@ -153,9 +133,12 @@ class EventData:
         self.adc = self.raw - b[:, None]
         self._resample()
         if self.cam.groups:
-            self.PT = r0alpha(self.raw, b, self.cam)
-            self.code, self.score = tdscan_score(self.PT, self.cam)
-            self.p7 = patch7_sums(self.PT, self.cam)
+            from sst1mpipe.trigger import TriggerEmulator
+            from sst1mpipe.trigger.emulator import score_quantizer
+            tdscan = sst1m.tdscan_emulator()
+            self.PT = TriggerEmulator._compute_trigger_traces(self.raw, b)          # (432, ns) uint8, the R0alpha: sample - floor(baseline), upper clip 4095, triplet sum clipped to 0..255
+            self.code, self.score = score_quantizer(self.PT, tdscan.edges), tdscan.scores(self.PT)
+            self.p7 = beta(self.PT)
 
     def default_pixel(self):
         src = self.sig if self.sig is not None else np.clip(self.adc, 0, None)

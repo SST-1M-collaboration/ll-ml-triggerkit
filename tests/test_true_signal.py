@@ -2,9 +2,10 @@
 import os
 
 import numpy as np
+from sst1mpipe.trigger import TriggerEmulator
 import pytest
 
-from triggerkit.camera import fadc, sst1m, true_signal as ts
+from triggerkit.camera import sst1m, true_signal as ts
 
 SIMTEL = os.environ.get("TRIGGERKIT_TEST_SIMTEL")
 PULSE = np.c_[np.arange(0, 120.0, 0.1), np.exp(-0.5 * ((np.arange(0, 120.0, 0.1) - 28.0) / 8.0) ** 2)]       # a smooth pulse peaking at 28 ns
@@ -37,7 +38,7 @@ def test_arrays_count_the_photoelectrons_and_sum_the_triplets():
     pixels = ts.TrueSignalModel.pixel_signal(result, sst1m.N_PIXELS, ns)
     np.testing.assert_array_equal(pixels_int, np.rint(pixels))                                          # true_signal_r0: each pixel rounded
     np.testing.assert_array_equal(patches, pixels_int[sst1m.patch_triplets()].sum(axis=1))             # true_signal_r0_alpha: the sum of the rounded pixels
-    assert np.array_equal(signal_fadc, fadc.triplet_sums(np.rint(pixels), np.zeros(sst1m.N_PIXELS)))   # the FADC of triggerkit, nothing else
+    assert np.array_equal(signal_fadc, TriggerEmulator._compute_trigger_traces(np.rint(pixels), np.zeros(sst1m.N_PIXELS)))   # the FADC of sst1mpipe, nothing else
     assert np.array_equal(np.clip(patches, 0, 255), signal_fadc)                                        # the FADC output is the clip of the patch signal
     assert signal_fadc.max() <= 255 and patches[100].max() > 255                                        # 3 pixels of 6.57 ADC x exp pulse: saturates in the FADC only
     first = np.flatnonzero(counts[100])[0]                                                       # the count starts where the signal first leaves 0
@@ -99,7 +100,7 @@ def test_the_integer_signals_are_consistent_and_added_to_a_raw_event_they_are_th
     flags = np.ones(sst1m.N_PIXELS, dtype=np.uint8)
     exact = merge.merge_pixels(raw, baseline, flags, pixels)
     waveform, pedestal = convert_real.raw_pixels(raw, baseline, flags)
-    mine = fadc.triplet_sums(np.clip(waveform.astype(np.int32) + pixel_adc, 0, 4095).astype(np.int16), pedestal)
+    mine = TriggerEmulator._compute_trigger_traces(np.clip(waveform.astype(np.int32) + pixel_adc, 0, 4095).astype(np.int16), pedestal)
     np.testing.assert_array_equal(mine, exact)
 
 
@@ -121,7 +122,7 @@ def test_the_waveform_option_writes_r0alpha_r0_or_both_and_the_fadc_of_r0_is_r0a
     assert raw["waveform"].dtype == np.uint16 and raw["waveform"].shape[1] == sst1m.N_PIXELS and raw["pedestal"].shape[1] == sst1m.N_PIXELS
     assert np.array_equal(raw["event_id"], alpha["event_id"])
     for row, expected in zip(raw, alpha["waveform"]):                                           # the FADC of the raw pixels is the alpha that is stored
-        assert np.array_equal(fadc.triplet_sums(row["waveform"], row["pedestal"]), expected)
+        assert np.array_equal(TriggerEmulator._compute_trigger_traces(row["waveform"], row["pedestal"]), expected)
     with tables.open_file(out["both"]) as h5:
         assert np.array_equal(h5.root.r0.event.telescope.tel_001.read()["waveform"], raw["waveform"])
         assert np.array_equal(h5.root.r0alpha.event.telescope.tel_001.read()["waveform"], alpha["waveform"])

@@ -6,8 +6,9 @@ compact pulse of a known size, so a trigger chain can separate the classes.
 """
 import h5py
 import numpy as np
+from sst1mpipe.trigger import TriggerEmulator
 
-from triggerkit.camera import fadc, sst1m
+from triggerkit.camera import sst1m
 
 N_PIX, N_SAMPLES = 432, 50
 
@@ -88,7 +89,7 @@ def write_ctapipe_h5(path, *, n_events=20, tels=(1,), kind="gamma", seed=0,
                     raw_table["event_id"][row], raw_table["tel_id"][row] = ev, t
                     raw_table["waveform"][row] = pixels.astype(np.uint16)
                     raw_table["pedestal"][row] = 100.0
-                    wf = fadc.triplet_sums(pixels, np.full(sst1m.N_PIXELS, 100.0))
+                    wf = TriggerEmulator._compute_trigger_traces(pixels, np.full(sst1m.N_PIXELS, 100.0))
                 r0["event_id"][row] = ev
                 r0["waveform"][row, 0] = np.clip(wf, 0, 4095).astype(np.uint16)
                 cal["event_id"][row] = ev

@@ -61,7 +61,7 @@ seed and the event: the pulse is then not always at the same sample. A part of t
 
 How exact it is
 ---------------
-The sum ``raw + signal`` is rounded to an integer ADC, clipped to 0..4095 and given to ``triggerkit.camera.fadc.triplet_sums`` with the pedestal stored with the real event: the same arithmetic
+The sum ``raw + signal`` is rounded to an integer ADC, clipped to 0..4095 and given to the FADC of sst1mpipe (``TriggerEmulator._compute_trigger_traces``) with the pedestal stored with the real event: the same arithmetic
 as ``triggerkit.tools.merge.merge_pixels``, so the two agree event by event for the same pair, the same peak and the same shift. A pixel the camera flagged without data (``pixels_flags`` 0) gets no
 signal, as in ``triggerkit-merge`` (its raw ADC was replaced by its pedestal when the real file was converted). Where they can still differ: (i) the peak of a gamma is the first of two samples
 whose camera-summed signals are close: here the peak is taken on the signal already rounded per pixel (``true_signal_r0``, integers), in ``triggerkit-merge`` on the float signal, and the rounding of up to 1296 pixels adds a few ADC to the camera sum, so the two peaks differ by one sample for a few percent of the events (3.4 % on synthetic gaussian pulses; not measured on the production), and the gamma is then shifted by one sample more or less than in ``triggerkit-merge``, both being valid; (ii) a shift that asks for a pulse starting before sample 0 of the simulation table
@@ -75,7 +75,7 @@ Limits
 * ``nsb_roll=True`` (the default of ``TriggerDataset``) would roll the pixels of the NSB rows only, never of the merged gammas: the two classes would differ by broken neighbour
   correlations. A warning is given; pass ``nsb_roll=False``.
 * The pool lives in the memory of the process, as raw pixels: 130 kB per pedestal event (a night file: 871 events, 113 MB), against 78 kB per event on disk (zlib).
-* The merge adds about 0.37 ms per gamma (pixel level, measured on the GPU box after the cache of ``sst1m.patch_triplets``; 1.9 ms before). A patch-level addition, which no longer exists, is not possible: a real ``r0alpha`` is clipped at 0 by the FPGA, so it cannot be added to exactly.
+* The merge adds about 0.22 ms per gamma (pixel level, sst1mpipe's FADC, 82 samples, measured on the GPU box on 2026-12-07; 0.41 ms with the FADC of 0.3.0). A patch-level addition, which no longer exists, is not possible: a real ``r0alpha`` is clipped at 0 by the FPGA, so it cannot be added to exactly.
 * ``features["true_signal"]`` of a batch is a float32 whose values went through a float16 in the reader, as for every true signal: whole numbers above 2048 are rounded to 2 ADC (2049 gives 2048), which does not matter for the 16 ADC threshold of the maps and does for an exact comparison with ``true_signal_r0_alpha`` of a bright patch.
 * A gamma whose whole pulse leaves the window (a large ``max_shift``) is skipped; ``target_sample`` outside the real window is refused at once, and a ``target_sample`` +- ``max_shift`` that can leave it gives a warning.
 * Validation: ``TriggerDataset`` splits the gamma files between training and validation but by default NOT the NSB (here the pool): training and validation then see the same noise events. ``TriggerDataset(split_nsb=True)`` splits the real FILES like the gamma files and each split's showers meet only the noise of its own files (several real files needed).
@@ -86,7 +86,7 @@ import zlib
 import numpy as np
 
 from triggerkit.FileIO import layout
-from triggerkit.camera import fadc, sst1m
+from triggerkit.camera import sst1m
 from triggerkit.data.simulation import NsbSet
 
 SIGNALS = ("true-signal", "r0")
@@ -145,7 +145,8 @@ class NoisePool:
 
     def alpha(self, row):
         """The FADC output of a noise event alone, ``(432, T)`` uint8."""
-        return fadc.triplet_sums(self.waveforms[row], self.pedestal[row]).astype(np.uint8)
+        from sst1mpipe.trigger import TriggerEmulator
+        return TriggerEmulator._compute_trigger_traces(self.waveforms[row], self.pedestal[row])
 
 
 _POOLS = {}
@@ -260,7 +261,8 @@ class RealNoise(NsbSet):
         placed[pool.off[row]] = 0                             # a pixel without data in the real event gets no signal, as in triggerkit-merge
         total = pool.waveforms[row].astype(np.int32) + placed if whole else np.rint(pool.waveforms[row].astype(np.float64) + placed)
         merged = np.clip(total, 0, ADC_MAX).astype(np.int16)
-        alpha = fadc.triplet_sums(merged, pool.pedestal[row])
+        from sst1mpipe.trigger import TriggerEmulator
+        alpha = TriggerEmulator._compute_trigger_traces(merged, pool.pedestal[row])
         limit = np.finfo(np.float16).max
         return alpha.astype(np.uint16)[None], np.clip(patches, -limit, limit).astype(np.float16)
 

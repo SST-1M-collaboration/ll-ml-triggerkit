@@ -2,8 +2,8 @@ Examples: patch7, the TDSCAN, a CNN and a cascade
 =================================================
 
 Each example makes one statistics file with the library only (see :doc:`statistics` for what the pieces mean). They share the data, the window and the
-folds below, so that the files compare fold by fold. The patch7, TDSCAN and cascade code was run on small synthetic files (the TDSCAN chain below gives the same scores as the plain numpy TDSCAN of
-:mod:`triggerkit.camera.trigger_numpy`), and the same recipes on the 82-sample production with a trained CNN: see :doc:`statistics_checks`.
+folds below, so that the files compare fold by fold. The patch7, TDSCAN and cascade code was run on small synthetic files (the TDSCAN chain below gives the same scores as the numpy TDSCAN of
+sst1mpipe, ``TriggerTDSCANEmulator``), and the same recipes on the 82-sample production with a trained CNN: see :doc:`statistics_checks`.
 
 The data
 --------

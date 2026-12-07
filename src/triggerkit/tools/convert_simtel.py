@@ -12,7 +12,7 @@ of that noisy waveform, not the true arrival time), and the true image compresse
 
 ``--waveform`` chooses which waveform tables are written (:mod:`triggerkit.FileIO.layout`: the name of the table says what it holds): ``r0alpha`` (default), the FADC output,
 ``(432, T)`` uint8, as before; ``r0``, the RAW waveform ``/r0/event/telescope/tel_001``, ``waveform`` ``(1296, T)`` uint16 and ``pedestal`` ``(1296,)`` float32 (the pedestal the FADC
-subtracts: ``r0alpha`` is exactly ``triplet_sums(waveform, pedestal)``); ``both``. ``r1`` (the same alpha) is written with ``r0alpha``, ``both`` and ``--stack-stages``, not with ``--waveform r0``. About 15 kB per event for ``r0alpha``, about
+subtracts: ``r0alpha`` is exactly sst1mpipe's FADC of ``(waveform, pedestal)``, ``TriggerEmulator._compute_trigger_traces``); ``both``. ``r1`` (the same alpha) is written with ``r0alpha``, ``both`` and ``--stack-stages``, not with ``--waveform r0``. About 15 kB per event for ``r0alpha``, about
 119 kB for ``r0`` alone (it replaces ``r0alpha`` and ``r1``; with ``both`` it comes on top) (zlib, 82 samples, measured on 60 gammas: the raw pixels hold the NSB and compress poorly). The tables are told apart by their name, so a file written before this layout (an ``r0`` of 432 patches) is refused by the loader.
 
 ``--photoelectron-times`` adds ONE table, ``/simulation/event/telescope/pe_arrival/tel_001`` (the other tables stay identical, byte for byte, to a run without it), read
@@ -44,7 +44,7 @@ rows of the same tables (ids ``id + 1e9`` / ``+ 2e9``; table ``/simulation/event
 finished file, one telescope per file. ``0`` keeps the original events; without it (``--rotations 120``) the originals are replaced by the turned events (no copy: the file does not grow). ``--max-events`` counts the events of the
 simulation, not the copies, and :func:`convert` returns the number written INCLUDING the copies. The events are not new showers: for training, not for an efficiency.
 
-This is a port of ``convert_to_hdf5.py``: the same numbers (the FADC output, the DL1 image, the truth), the waveform table being named ``r0alpha`` instead of ``r0`` (see ``--waveform``); the FADC itself is :mod:`triggerkit.camera.fadc` (numpy, no TensorFlow).
+This is a port of ``convert_to_hdf5.py``: the same numbers (the FADC output, the DL1 image, the truth), the waveform table being named ``r0alpha`` instead of ``r0`` (see ``--waveform``); the FADC itself is sst1mpipe's (``TriggerEmulator._compute_trigger_traces``, numpy, no TensorFlow).
 Things that look odd and are on purpose:
 
 * events the telescope did not trigger on are skipped (ctapipe 0.26 also yields the non-triggered showers; the HDF5 productions never held them);
@@ -69,9 +69,10 @@ except ImportError as error:                                  # ctapipe 0.33 ren
                       "install ctapipe<0.33") from error
 from ctapipe.instrument import CameraDescription, CameraGeometry, CameraReadout
 from ctapipe.io import DataWriter, EventSource
+from sst1mpipe.trigger import TriggerEmulator
 
 from triggerkit.FileIO import layout
-from triggerkit.camera import fadc, rotation, simtel_blocks, sst1m
+from triggerkit.camera import rotation, simtel_blocks, sst1m
 from triggerkit.tools import rotated_copies, side_tables, stages_table
 
 WAVEFORMS = ("r0alpha", "r0", "both")
@@ -209,7 +210,7 @@ def _raw_description(n_samples):
             "waveform": tables.UInt16Col(shape=(sst1m.N_PIXELS, n_samples), pos=3), "pedestal": tables.Float32Col(shape=(sst1m.N_PIXELS,), pos=4)}
 
 
-RAW_TITLE = "raw waveform of the pixels (uint16 ADC) and the pedestal the FADC subtracts: r0alpha = triplet_sums(waveform, pedestal)"
+RAW_TITLE = "raw waveform of the pixels (uint16 ADC) and the pedestal the FADC subtracts: r0alpha = TriggerEmulator._compute_trigger_traces(waveform, pedestal) (sst1mpipe)"
 
 
 def _use_waveforms(output_file, waveform, stack_stages):
@@ -307,7 +308,7 @@ def _convert(simtel_file, output_file, max_events, progress_every, photoelectron
                     continue
                 pedestal = telescopes[tel_id].pedestal
                 raw_adc = event.r0.tel[tel_id].waveform[0]                                           # (1296, T), as the file holds it
-                r0_alpha = fadc.triplet_sums(raw_adc.astype(np.float32), pedestal)                # (432, T)
+                r0_alpha = TriggerEmulator._compute_trigger_traces(raw_adc, pedestal)              # (432, T) uint8: the FADC of sst1mpipe
                 if raw_file is not None:
                     raw_file.append(f"/{layout.R0}/{layout.TELESCOPES}", f"tel_{tel_id:03d}", _raw_description(raw_adc.shape[1]),
                                     (int(event.index.obs_id), event_id, tel_id, raw_adc.astype(np.uint16), pedestal.astype(np.float32)), title=RAW_TITLE)

@@ -8,7 +8,7 @@ score is recomputed.
 .. code-block:: python
 
    import h5py, numpy as np
-   from triggerkit.camera import trigger_numpy as tn
+   from triggerkit.tools.stages_table import beta, gamma
    from triggerkit.Statistics.stats_file import StatsFile
 
    def edge_hold(wf, shift):
@@ -25,7 +25,7 @@ score is recomputed.
        wf = wf82[fold.shower_index if shower else fold.nsb_index]                       # the pixel permutation of the fold
        wf = edge_hold(wf, fold.shower_time_shift if shower else fold.nsb_time_shift)    # then its time shift, on the whole datacube
        alpha = wf[:, first:first + length].astype(np.int64)                             # then the window
-       return float(tn.patch7_sums(alpha).max()) if chain == "patch7" else float(tn.tdscan(alpha)[1].max())
+       return float(beta(alpha).max()) if chain == "patch7" else float(gamma(alpha).max()) / 128      # sst1mpipe's patch7 and TDSCAN
 
    s = StatsFile(path)
    view = s.fold(fold_name, columns=["particle", "event_id", "file"], decide=False)

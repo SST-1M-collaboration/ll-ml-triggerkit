@@ -15,14 +15,12 @@ For example, from anywhere, the script by its path (F the input, O the output)::
 
     PYTHONPATH=/chemin/ll-ml-triggerkit/src python /chemin/ll-ml-triggerkit/src/triggerkit/tools/convert.py --to-process-file F --output-hdf5-file O.hdf5
 
-The script is ``src/triggerkit/tools/convert.py``. Run by its path, it needs ``PYTHONPATH=.../src`` (or the package installed): without it the import fails with "No module named 'triggerkit'". In the sst1mpipe 0.9.0
-environment (Python 3.10) the package cannot be installed: use the ``PYTHONPATH`` forms.
+The script is ``src/triggerkit/tools/convert.py``. Run by its path, it needs ``PYTHONPATH=.../src`` (or the package installed): without it the import fails with "No module named 'triggerkit'".
 
 * a simulation (``*.simtel.gz``, ``*.simtel``, ``*.simtel.zst``, ``*.simtel.bz2``, ``*.simtel.xz``): :mod:`triggerkit.tools.convert_simtel` (needs ctapipe and eventio);
-* a real SST-1M file (``*.fits.fz``, ``*.fits``): :mod:`triggerkit.tools.convert_real` (needs protozfits and pytables).
+* a real SST-1M file (``*.fits.fz``, ``*.fits``): :mod:`triggerkit.tools.convert_real` (read with sst1mpipe).
 
-The two converters stay separate modules because their environments differ (ctapipe >= 0.26 for the simulation, the sst1mpipe 0.9.0 environment
-for real data); this one imports only the one it needs. ``--photoelectron-times``, ``--true-signal`` and ``--rotations`` only apply to simulations and ``--no-emulated`` and ``--pedestal-only`` only to real data (``--waveform`` to both):
+The two converters are separate modules; this one imports only the one it needs. ``--photoelectron-times``, ``--true-signal`` and ``--rotations`` only apply to simulations and ``--no-emulated`` and ``--pedestal-only`` only to real data (``--waveform`` to both):
 giving one with the other kind of file is an error, not silently ignored. ``--kind`` forces the choice when the name says nothing.
 """
 import argparse
@@ -104,15 +102,14 @@ COST (zlib, per event, measured on the gamma 200000 file and on SST1M2_20261026_
   --stack-stages: r0 and r1 three channels of 2 bytes instead of 1: 91 kB each instead of 15 on disk (file 185 kB per event, 150 gammas).  A real file of 11 982 events: 21 s, 160 MB with --no-emulated.
 
 ENVIRONMENT
-  simulation   ctapipe >= 0.26 (checked on 0.26 and 0.32), eventio; scipy for --true-signal. The same output on both versions.
-  real data    protozfits, pytables and numpy only (no ctapipe, no sst1mpipe): the sst1mpipe 0.9.0 environment is enough. triggerkit must be importable.
+  simulation   ctapipe 0.32, eventio; scipy for --true-signal.
+  real data    sst1mpipe (protozfits + fill_r0_event: pixel and patch order, swapped modules moved back), pytables.
 
 HOW TO RUN IT (the same arguments each time; /path/to is the clone of ll-ml-triggerkit)
   triggerkit-convert ARGS                                                                    the package installed (pip install -e .)
   python -m triggerkit.tools.convert ARGS                                                    the package installed, or with PYTHONPATH=/path/to/ll-ml-triggerkit/src
   PYTHONPATH=/path/to/ll-ml-triggerkit/src python /path/to/ll-ml-triggerkit/src/triggerkit/tools/convert.py ARGS      the script by its path
-  Run by its path, the script needs PYTHONPATH=.../src (or the package installed), else "No module named 'triggerkit'". The sst1mpipe 0.9.0 environment (Python 3.10) cannot install the
-  package: use the PYTHONPATH forms there.
+  Run by its path, the script needs PYTHONPATH=.../src (or the package installed), else "No module named 'triggerkit'".
 
 EXAMPLES
   triggerkit-convert --to-process-file gamma_..._200000.simtel.gz --output-hdf5-file gamma.hdf5

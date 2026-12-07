@@ -2,6 +2,7 @@
 import os
 
 import numpy as np
+from sst1mpipe.trigger import TriggerEmulator
 import pytest
 
 from triggerkit.camera import sst1m
@@ -31,7 +32,7 @@ def real_event(level):
 
 def test_without_signal_the_merge_is_the_fadc_of_the_real_event():
     raw, baseline, flags = real_event(7)
-    assert np.array_equal(merge.merge_pixels(raw, baseline, flags, np.zeros(raw.shape)), convert_real.emulated_traces(raw, baseline, flags))
+    assert np.array_equal(merge.merge_pixels(raw, baseline, flags, np.zeros(raw.shape)), TriggerEmulator._compute_trigger_traces(raw, baseline, flags))
 
 
 def test_the_signal_is_added_to_the_pixels_before_the_fadc():
@@ -88,7 +89,6 @@ def test_help_names_both_signals_and_every_option(capsys):
 @pytest.mark.skipif(not (SIMTEL and FITS), reason="TRIGGERKIT_TEST_SIMTEL and TRIGGERKIT_TEST_FITS are not set (a simtel file and a real file)")
 def test_gammas_merged_into_the_pedestal_events_of_a_real_file(tmp_path):
     tables = pytest.importorskip("tables")
-    pytest.importorskip("protozfits")
     out = str(tmp_path / "merged.hdf5")
     assert merge.merge([SIMTEL], [FITS], out, max_events=6, progress_every=0, also_noise_alone=True, stages=True, true_signal=True) == 6
     with tables.open_file(out) as h5:
@@ -104,7 +104,7 @@ def test_gammas_merged_into_the_pedestal_events_of_a_real_file(tmp_path):
     for i in range(6):                                                                                       # every gamma changed its noise event
         event = next(noise)
         assert event["event_id"] == info["real_event_id"][i]
-        assert np.array_equal(alone[i], convert_real.emulated_traces(event["raw"], event["baseline"], event["flags"]))       # the noise alone is the FADC of the real event
+        assert np.array_equal(alone[i], TriggerEmulator._compute_trigger_traces(event["raw"], event["baseline"], event["flags"]))       # the noise alone is the FADC of the real event
         assert (alpha[i] != alone[i]).any()
     assert (shower["true_energy"] > 0).all() and np.array_equal(stages["alpha"], alpha)
     assert truth["true_signal_r0_alpha"].shape == (6, sst1m.N_PATCHES, 50) and truth["true_signal_r0_alpha"].dtype == np.int16 and "true_signal" not in truth.dtype.names and truth["true_signal_fadc"].dtype == np.uint8 and truth["has_pe_count"].all()
@@ -115,7 +115,6 @@ def test_gammas_merged_into_the_pedestal_events_of_a_real_file(tmp_path):
 def test_the_stack_mode_still_merges_simtel_and_real_pedestals(tmp_path):
     """The colleague's ``np.stack`` layout: the table keeps the name ``r0`` (3, 432, T), its channel 0 is the alpha of the same merge written as ``r0alpha``."""
     tables = pytest.importorskip("tables")
-    pytest.importorskip("protozfits")
     plain, stack = str(tmp_path / "plain.hdf5"), str(tmp_path / "stack.hdf5")
     assert merge.merge([SIMTEL], [FITS], plain, max_events=5, progress_every=0) == 5
     assert merge.merge([SIMTEL], [FITS], stack, max_events=5, progress_every=0, stack_stages=True, true_signal=True) == 5
@@ -145,7 +144,6 @@ def test_signal_r0_with_true_signal_warns_that_nothing_is_reconstructed(tmp_path
 def test_the_simulated_r0alpha_is_kept_unshifted_and_equals_what_the_converter_writes(tmp_path):
     """--keep-simulated-alpha: the r0alpha of the simulation as simulated (own window, own pedestal, no shift), the very table triggerkit-convert writes for the same event."""
     tables = pytest.importorskip("tables")
-    pytest.importorskip("protozfits")
     pytest.importorskip("ctapipe")
     from triggerkit.tools.convert_simtel import convert
 
@@ -216,7 +214,6 @@ def test_a_negative_seed_is_refused_and_the_default_is_in_order(tmp_path):
 @pytest.mark.skipif(not (SIMTEL and FITS), reason="TRIGGERKIT_TEST_SIMTEL and TRIGGERKIT_TEST_FITS are not set (a simtel file and a real file)")
 def test_the_seed_draws_the_noise_at_random_and_reproducibly(tmp_path):
     tables = pytest.importorskip("tables")
-    pytest.importorskip("protozfits")
 
     def run(name, **kw):
         out = str(tmp_path / f"{name}.hdf5")
@@ -238,7 +235,6 @@ def test_the_seed_draws_the_noise_at_random_and_reproducibly(tmp_path):
 def test_a_converted_pedestal_file_gives_the_same_merge_as_the_fits_file_in_order_and_with_a_seed(tmp_path):
     """--real takes the file made by `triggerkit-convert --waveform r0 --no-emulated --pedestal-only` too: the same pedestal events in the same order, so the same pairs and the same alphas."""
     tables = pytest.importorskip("tables")
-    pytest.importorskip("protozfits")
     converted = str(tmp_path / "ped.hdf5")
     # every pedestal event of the file: the seed draws among all of them (with only the first 1500, a file that has more gave other pairs)
     convert_real.convert(FITS, converted, emulated=False, progress_every=0, waveform="r0", pedestal_only=True)
@@ -259,7 +255,6 @@ def test_a_converted_pedestal_file_gives_the_same_merge_as_the_fits_file_in_orde
 @pytest.mark.skipif(not (SIMTEL and FITS), reason="TRIGGERKIT_TEST_SIMTEL and TRIGGERKIT_TEST_FITS are not set (a simtel file and a real file)")
 def test_reading_the_fits_pedestals_ahead_in_several_processes_changes_nothing_but_the_time(tmp_path, monkeypatch):
     tables = pytest.importorskip("tables")
-    pytest.importorskip("protozfits")
 
     def run(name, workers):
         monkeypatch.setattr(merge, "READ_WORKERS", workers)

@@ -26,8 +26,8 @@ def event_numbers(args):
     out = os.path.join(cache_dir, os.path.basename(path).replace(".fits.fz", "_evt.npy"))
     if os.path.exists(out):
         return np.load(out)
-    from protozfits import File
-    with File(path) as f:
+    from triggerkit.realdata import source
+    with source.open_file(path) as f:
         numbers = np.array([int(ev.arrayEvtNum) for ev in f.Events])
     np.save(out, numbers)
     return numbers

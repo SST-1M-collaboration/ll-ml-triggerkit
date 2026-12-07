@@ -43,8 +43,7 @@ For example, from anywhere, the script by its path (S the simulated gammas, R th
 
     PYTHONPATH=/path/to/ll-ml-triggerkit/src python /path/to/ll-ml-triggerkit/src/triggerkit/tools/merge.py --simtel S --real R --output-hdf5-file M.hdf5
 
-The script is ``src/triggerkit/tools/merge.py``. Run by its path, it needs ``PYTHONPATH=.../src`` (or the package installed): without it the import fails with "No module named 'triggerkit'". In the sst1mpipe 0.9.0
-environment (Python 3.10) the package cannot be installed: use the ``PYTHONPATH`` forms.
+The script is ``src/triggerkit/tools/merge.py``. Run by its path, it needs ``PYTHONPATH=.../src`` (or the package installed): without it the import fails with "No module named 'triggerkit'".
 
 Two ways to get the signal of a simulated gamma, the rest is the same (``--signal``):
 
@@ -61,7 +60,7 @@ How the two are added (pixel by pixel, BEFORE the FADC, because the FADC is not 
 2. the signal of the gamma, moved in time by a whole number of samples so that its peak (the sample of the maximum of the signal summed over the pixels) lands on
    sample ``TARGET_SAMPLE`` = 25, the middle of the 50-sample window: ``true-signal`` re-evaluates the model at the shifted offset, ``r0`` shifts the samples (nothing is interpolated);
 3. ``raw + signal``, rounded to an integer ADC and clipped to 0..4095;
-4. the FADC of ``triggerkit.tools.convert_real.emulated_traces`` with the baseline of the real event: the result is the R0 alpha (432 patches x T, uint8) written in ``r0alpha``
+4. the FADC of sst1mpipe (``TriggerEmulator._compute_trigger_traces``) with the baseline of the real event: the result is the R0 alpha (432 patches x T, uint8) written in ``r0alpha``
    (``--stack-stages``: the stack, in ``r0``).
 
 The file holds what the loader reads for a gamma file (``r0alpha``, ``simulation/event/subarray/shower`` with the true energy, direction, core of the simulated gamma, the true image per
@@ -100,7 +99,7 @@ pedestal events of the real acquisition file (``.fits.fz``), one per merged even
 Add ``--true-signal`` for the gamma alone (``true_signal_r0_alpha`` per patch), ``--also-noise-alone`` for the same real events without the gamma, ``--stages`` for ``r0_stages``. Without
 ``--stack-stages`` the same commands write the alpha in ``r0alpha`` (the layout the loader reads).
 
-Needs, in one environment, protozfits (real data), eventio, scipy (``true-signal``), pytables and numpy: the sst1mpipe 0.9.0 environment has them all. triggerkit must be importable.
+The real files are read with sst1mpipe (:mod:`triggerkit.realdata.source`, the swapped modules moved back).
 """
 import argparse
 import collections
@@ -112,15 +111,17 @@ import warnings
 from collections import namedtuple
 
 import numpy as np
+from sst1mpipe.trigger import TriggerEmulator
 
 from triggerkit.FileIO import layout
 from triggerkit.camera import rotation
 from triggerkit.tools.file_lists import join_files
-from triggerkit.camera import fadc, simtel_blocks, sst1m
+from triggerkit.camera import simtel_blocks, sst1m
+from triggerkit.realdata import source
 from triggerkit.tools import convert_real, stages_table
 
 SIGNAL_MODES = ("true-signal", "r0")
-PEDESTAL_BIT = 0x8                       # CameraEventType.INTERNAL, the pedestal events (sst1mpipe)
+PEDESTAL_BIT = layout.PEDESTAL_BIT      # CameraEventType.INTERNAL, the pedestal events (sst1mpipe)
 TARGET_SAMPLE = 25                       # the sample of the real window where the peak of the gamma signal lands: the middle of 50 samples
 ADC_MAX = 4095
 NOISE_FREE_RMS = 0.5                     # ADC: above it the baseline samples of an ``r0`` file are not those of a noise-free run
@@ -147,7 +148,7 @@ def true_image_of(pixel_id):
 def merge_pixels(raw, baseline, flags, signal):
     """The merged R0 alpha ``(432, T)`` of one event: ``raw`` (1296, T) real ADC + ``signal`` (1296, T) in ADC, rounded and clipped to 0..4095, then the FADC with the real baseline."""
     merged = np.clip(np.rint(np.asarray(raw, dtype=float) + np.asarray(signal)), 0, ADC_MAX).astype(np.int16)
-    return convert_real.emulated_traces(merged, baseline, flags)
+    return TriggerEmulator._compute_trigger_traces(merged, np.asarray(baseline), flags)
 
 
 def simulated_gammas(simtel_files, signal, tel, keep_alpha=False):
@@ -198,7 +199,7 @@ def simulated_gammas(simtel_files, signal, tel, keep_alpha=False):
                 alpha = None
                 if keep_alpha:
                     stored32 = simtel_blocks.pedestal_per_sample(event["camera_monitorings"][tel]).astype(np.float32)
-                    alpha = fadc.triplet_sums(raw.astype(np.float32), stored32).astype(np.uint8)       # exactly the r0alpha of triggerkit-convert
+                    alpha = TriggerEmulator._compute_trigger_traces(raw, stored32)       # exactly the r0alpha of triggerkit-convert (the FADC of sst1mpipe)
                 yield SimulatedGamma(file_index, int(event["event_id"]), result, pixels, int(np.argmax(pixels.sum(axis=0))), raw.shape[1],
                                      true_image_of(simtel_blocks.photoelectron_arrays(event, tel)[0]), truth, in_adc, pedestal, alpha, geometry)
         finally:
@@ -206,11 +207,10 @@ def simulated_gammas(simtel_files, signal, tel, keep_alpha=False):
 
 
 def _noise_dict(event, file_index, row):
-    """The numbers and pixels of one real FITS event, as the merge uses them."""
-    event_type = convert_real._int(event.event_type)
-    order = np.argsort(np.asarray(event.hiGain.waveforms.pixelsIndices))
-    return {"raw": np.asarray(event.hiGain.waveforms.samples).reshape(len(order), -1)[order],
-            "baseline": np.asarray(event.hiGain.waveforms.baselines)[order] / 16, "flags": np.asarray(event.pixels_flags)[order],
+    """The numbers and pixels of one real FITS event (a protozfits camera event, decoded by sst1mpipe: :func:`triggerkit.realdata.source.to_r0`), as the merge uses them."""
+    event_type = source.event_type(event)
+    r0 = source.to_r0(event)
+    return {"raw": r0.waveform[0], "baseline": np.asarray(r0.pedestal), "flags": np.asarray(r0.pixel_flags).astype(np.uint8),
             "event_id": convert_real._int(event.eventNumber), "event_type": event_type, "time_s": convert_real._int(event.local_time_sec),
             "time_ns": convert_real._int(event.local_time_nanosec), "run_id": convert_real._int(event.run_id), "tel_id": int(event.telescopeID),
             "file_index": file_index, "row": row}
@@ -264,21 +264,19 @@ class _ConvertedReal:
 def real_noise_events(real_files):
     """The real events to put the gammas on, the pedestal events (INTERNAL bit), IN ORDER (the files one after the other, their events in file order), as dicts: ``raw`` (1296, T) int16,
     ``baseline`` (1296,) = recorded baseline / 16, ``flags``, the event's numbers, and ``file_index`` / ``row`` (where the event is in the ``real_files``). A file is a FITS file
-    (``*.fits.fz``) or one converted with ``triggerkit-convert --waveform r0`` (``*.hdf5``): protozfits is only needed for a FITS file."""
+    (``*.fits.fz``, read with sst1mpipe) or one converted with ``triggerkit-convert --waveform r0`` (``*.hdf5``)."""
     for file_index, path in enumerate(real_files):
         if _is_hdf5(path):
-            source = _ConvertedReal(path)
+            converted = _ConvertedReal(path)
             try:
-                for row in source.pedestal_rows():
-                    yield source.event(row, file_index)
+                for row in converted.pedestal_rows():
+                    yield converted.event(row, file_index)
             finally:
-                source.close()
+                converted.close()
             continue
-        from protozfits import File
-
-        with File(path) as source:
-            for row, event in enumerate(source.Events):
-                if not layout.is_pedestal(convert_real._int(event.event_type)):          # an empty event_type (-1) is not a pedestal event
+        with source.open_file(path) as fits:
+            for row, event in enumerate(fits.Events):
+                if not layout.is_pedestal(source.event_type(event)):          # an empty event_type (-1) is not a pedestal event
                     continue
                 yield _noise_dict(event, file_index, row)
 
@@ -289,19 +287,15 @@ _WORKER_FILES = {}                   # in a reader process: the FITS files it ha
 
 def _fits_pedestal_rows(path):
     """The rows of the pedestal events of one FITS file (``event_type`` only: about 0.4 ms per event, a night file of 11 982 events a few seconds)."""
-    from protozfits import File
-
-    with File(path) as source:
-        return [row for row, event in enumerate(source.Events) if layout.is_pedestal(convert_real._int(event.event_type))]
+    with source.open_file(path) as fits:
+        return [row for row, event in enumerate(fits.Events) if layout.is_pedestal(source.event_type(event))]
 
 
 def _read_fits_event(path, row, file_index):
     """One FITS event by position, in a reader process (the file stays open there: reading out of order decodes a compressed block of 100 events, about 35 ms)."""
-    from protozfits import File
-
     opened = _WORKER_FILES.get(path)
     if opened is None:
-        opened = _WORKER_FILES[path] = File(path)
+        opened = _WORKER_FILES[path] = source.open_file(path)
         opened.__enter__()
     return _noise_dict(opened.Events[row], file_index, row)
 
@@ -326,11 +320,11 @@ def pedestal_index(real_files, executor=None):
     index = []
     for file_index, path in enumerate(real_files):
         if _is_hdf5(path):
-            source = _ConvertedReal(path)
+            converted = _ConvertedReal(path)
             try:
-                rows = source.pedestal_rows()
+                rows = converted.pedestal_rows()
             finally:
-                source.close()
+                converted.close()
         elif file_index in futures:
             rows = futures[file_index].result()
         else:
@@ -375,8 +369,7 @@ def random_noise_events(real_files, seed, workers=None):
             if executor is not None:
                 return executor.submit(_read_fits_event, path, row, file_index)
             if file_index not in sources:
-                from protozfits import File
-                sources[file_index] = stack.enter_context(File(path))
+                sources[file_index] = stack.enter_context(source.open_file(path))
             return _Later(lambda r=row, fi=file_index, fits=sources[file_index]: _noise_dict(fits.Events[r], fi, r))
 
         ahead = 4 * workers if executor is not None else 0
@@ -544,7 +537,7 @@ def _merge_events(noise_stream, simtel_files, real_files, output_file, signal, a
                         raise ValueError(f"the simtel files do not have the same number of samples ({gamma.alpha.shape[1]} against {sim_alpha_table.coldescrs['waveform'].shape[1]}): merge them separately")
                     sim_alpha_table.append([(event_id, rotation.turn_patches(gamma.alpha, degrees))])
                 if alone_table is not None:
-                    alone_table.append([(event_id, convert_real.emulated_traces(noise["raw"], noise["baseline"], noise["flags"]).astype(np.uint8))])
+                    alone_table.append([(event_id, TriggerEmulator._compute_trigger_traces(noise["raw"], noise["baseline"], noise["flags"]))])
                 written += 1
                 if progress_every and written % progress_every == 0:
                     print(f"Merged {written} events...", flush=True)
@@ -573,7 +566,7 @@ HOW THEY ARE ADDED (pixel by pixel, BEFORE the FADC, which is not linear: it cli
   1. a real noise event: a pedestal event (event_type with the bit 0x8 = INTERNAL: a random trigger, real NSB with no trigger bias), its raw pixels and recorded baseline;
   2. the signal of the gamma moved by a whole number of samples so that its peak lands on sample 25, the middle of the 50-sample window; nothing is interpolated;
   3. raw + signal, rounded to an integer ADC, clipped to 0..4095; nothing is rescaled: the real ADC and the simulated ADC keep their own scale;
-  4. the FADC of the real data (triggerkit.tools.convert_real.emulated_traces, real baseline): the merged R0 alpha, 432 patches x T samples, uint8, in the table r0alpha.
+  4. the FADC of sst1mpipe (TriggerEmulator._compute_trigger_traces, real baseline): the merged R0 alpha, 432 patches x T samples, uint8, in the table r0alpha.
 
 OUTPUT (what the loader reads for a gamma file, plus the provenance)
   r0alpha                            the merged alpha (with --stack-stages the table is r0 and holds np.stack([alpha, beta, gamma]), int16)
@@ -605,7 +598,7 @@ WHAT IT ASSUMES AND DOES NOT CHECK
     first 50 events of 2026-09-22 file 0296, 98.4 % of those of 2026-09-23 file 0000), and on 82.5 % of all the samples on a file of the 2026-10-26 session
     (97.7 % on one of 2026-09-23; see triggerkit-convert).
 
-ENVIRONMENT  one environment with protozfits (real data), eventio, scipy (true-signal), pytables and numpy: the sst1mpipe 0.9.0 environment has them all.
+ENVIRONMENT  the real files are read with sst1mpipe (a dependency of triggerkit), the simtel files with eventio.
 
 FILE LISTS AND THE PAIRING
   --simtel and --real take any number of files, or a shell glob (--simtel gammas/*.simtel.gz --real real/*.fits.fz): the SHELL expands it, so leave it unquoted (a quoted pattern is refused as "no such file").
@@ -626,8 +619,7 @@ HOW TO RUN IT (the same arguments each time; /path/to is the clone of ll-ml-trig
   triggerkit-merge ARGS                                                                      the package installed (pip install -e .)
   python -m triggerkit.tools.merge ARGS                                                      the package installed, or with PYTHONPATH=/path/to/ll-ml-triggerkit/src
   PYTHONPATH=/path/to/ll-ml-triggerkit/src python /path/to/ll-ml-triggerkit/src/triggerkit/tools/merge.py ARGS      the script by its path
-  Run by its path, the script needs PYTHONPATH=.../src (or the package installed), else "No module named 'triggerkit'". The sst1mpipe 0.9.0 environment (Python 3.10) cannot install the
-  package: use the PYTHONPATH forms there.
+  Run by its path, the script needs PYTHONPATH=.../src (or the package installed), else "No module named 'triggerkit'".
 
 EXAMPLES
   # real pedestals converted once (raw pixels of the pedestal events only), noise-free gammas read from their simtel files; output: r0alpha + r0_stages (alpha, beta, gamma), no raw r0, no emulated traces

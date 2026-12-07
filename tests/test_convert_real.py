@@ -1,76 +1,107 @@
-"""``triggerkit.tools.convert_real``: the patch order of the recorded traces, the emulated FADC, and (with a real file) the whole conversion."""
+"""``triggerkit.tools.convert_real`` and ``triggerkit.realdata.source``: the raw pixels as ``r0`` stores them, the reading through sst1mpipe, and (with a real file) the whole conversion."""
 import os
+import types
+from collections import namedtuple
 
 import numpy as np
 import pytest
+from sst1mpipe.trigger import TriggerEmulator
 
-from triggerkit.camera import fadc, sst1m
+from triggerkit.camera import sst1m
+from triggerkit.realdata import source
 from triggerkit.tools import convert_real as cr
 
 FITS = os.environ.get("TRIGGERKIT_TEST_FITS")
+FADC = TriggerEmulator._compute_trigger_traces
 
 
-@pytest.mark.parametrize("tel_id", sorted(cr.SECTOR_ORDER))
-def test_readout_positions_is_a_permutation_of_the_432_patches(tel_id):
-    assert sorted(cr.readout_positions(tel_id).tolist()) == list(range(sst1m.N_PATCHES))
-
-
-def test_recorded_traces_follow_the_readout_positions():
-    """A raw event whose slot value is its own (sector, slot) number: each patch must get the value of its readout position."""
-    n_t = 5
-    raw = np.zeros((n_t, 3, 192), dtype=np.int64)
-    raw[:, :, :144] = (np.arange(3)[:, None] * 144 + np.arange(144)[None])[None]
-    traces = cr.recorded_traces(raw.reshape(-1), 22)
-    assert traces.shape == (sst1m.N_PATCHES, n_t)
-    assert np.array_equal(traces[:, 0], cr.readout_positions(22))
-
-
-def test_flagged_pixels_contribute_nothing_to_the_emulated_traces():
+def test_the_stored_raw_pixels_give_the_fadc_of_the_event_with_flagged_pixels():
+    """``raw_pixels`` replaces a pixel without data by its own pedestal: the FADC of what ``r0`` stores is sst1mpipe's FADC of the event with its flags."""
     rng = np.random.default_rng(0)
     waveform = rng.integers(180, 220, size=(sst1m.N_PIXELS, 6)).astype(np.uint16)
     baseline = np.full(sst1m.N_PIXELS, 200.4, dtype=np.float32)
-    flags = np.ones(sst1m.N_PIXELS, dtype=np.uint16)
+    flags = np.ones(sst1m.N_PIXELS, dtype=np.uint8)
     flags[sst1m.patch_triplets()[7]] = 0                       # the three pixels of patch 7 have no data
-    traces = cr.emulated_traces(waveform, baseline, flags)
-    assert traces.shape == (sst1m.N_PATCHES, 6)
-    assert np.all(traces[7] == 0)
-    assert np.array_equal(traces[8], cr.emulated_traces(waveform, baseline)[8])
+    flags[sst1m.patch_triplets()[9][0]] = 0                    # one pixel of patch 9
+    pixels, pedestal = cr.raw_pixels(waveform, baseline, flags)
+    assert np.array_equal(FADC(pixels, pedestal), FADC(waveform, baseline, flags))
+    assert np.all(FADC(pixels, pedestal)[7] == 0)
 
 
-def test_a_partly_flagged_triplet_keeps_the_floor_of_the_baseline():
-    """One pixel of patch 7 has no data and a negative non-integer baseline: it must add exactly 0, the other two their own signal."""
+def test_a_flagged_pixel_with_a_negative_baseline_is_stored_as_zero():
+    """A pixel without data and a negative baseline: written as 0 with a pedestal of 0 (a negative value wrapped in the uint16 table), still a contribution of 0."""
     waveform = np.full((sst1m.N_PIXELS, 4), 220, dtype=np.int16)
     baseline = np.full(sst1m.N_PIXELS, 200.4, dtype=np.float32)
-    flags = np.ones(sst1m.N_PIXELS, dtype=np.uint16)
+    flags = np.ones(sst1m.N_PIXELS, dtype=np.uint8)
     dead = sst1m.patch_triplets()[7][0]
     baseline[dead], flags[dead] = -3.4, 0
-    traces = cr.emulated_traces(waveform, baseline, flags)
-    assert np.all(traces[7] == 2 * (220 - 200))                          # 2 x 20 ADC; with a truncated baseline it would be 39
-    assert np.all(traces[8] == 3 * (220 - 200))
+    pixels, pedestal = cr.raw_pixels(waveform, baseline, flags)
+    assert pixels[dead].max() == 0 and pedestal[dead] == 0
+    assert np.all(FADC(pixels.astype(np.uint16), pedestal)[7] == 2 * (220 - 200))          # 2 x 20 ADC, the floor of the baseline of the other two
 
 
-def test_an_unknown_telescope_is_refused_with_a_clear_message():
-    with pytest.raises(ValueError, match="only known for telescopes"):
-        cr.readout_positions(99)
+def test_the_swapped_modules_are_sst1mpipe_s_list():
+    entries = source.swapped_modules()
+    assert entries and all({"tel_id", "start", "stop", "modules"} <= set(e) for e in entries)
+    assert {e["tel_id"] for e in entries} <= {21, 22}
+
+
+def test_file_names_are_read_by_sst1mpipe():
+    assert source.file_name_info("/data/SST1M2_20261026_0012.fits.fz") == (22, "20261026", 12)
+    assert source.file_name_info("other.fits.fz") is None
+
+
+def test_an_event_without_recorded_traces_is_refused_with_a_clear_message():
+    with pytest.raises(ValueError, match="no trigger_input_traces"):
+        source.recorded_traces(types.SimpleNamespace(trigger_input_traces=None))
+    assert source.fired(None) is False and source.fired(np.zeros((432, 5), bool)) is False and source.fired(np.eye(432, 5, dtype=bool)) is True
+
+
+def test_odd_event_types_and_malformed_trigger_fields_are_not_given_to_fill_r0_event():
+    """The substitution only (``fill_r0_event`` itself is exercised by the real-file test below): an empty or unknown event type becomes 0, a trigger field of
+    the wrong size None, and a normal event is returned as it is (the same object)."""
+    Event = namedtuple("Event", ["event_type", *source.TRIGGER_FIELD_SIZES])
+    good = Event(5, np.zeros(2 * 576, np.uint8), np.zeros(2 * 54, np.uint8), np.zeros(0, np.uint8), None)
+    assert source._decodable(good) is good
+    for event_type in (None, 1 << 10):
+        assert source._decodable(good._replace(event_type=event_type)).event_type == 0
+    odd = source._decodable(good._replace(trigger_input_traces=np.zeros(577, np.uint8), trigger_output_patch7=np.zeros(53, np.uint8)))
+    assert odd.trigger_input_traces is None and odd.trigger_output_patch7 is None and odd.event_type == 5
+
+
+@pytest.mark.skipif(not FITS, reason="TRIGGERKIT_TEST_FITS is not set (a real SST1M2_*.fits.fz file)")
+def test_an_odd_event_of_a_real_file_is_read_without_its_odd_fields():
+    with source.open_file(FITS) as f:
+        event = next(iter(f.Events))
+    r0 = source.to_r0(event)
+    if r0.trigger_input_traces is None or r0.trigger_output_muon is None:
+        pytest.skip("the first event of this file has no trigger_input_traces or no trigger_output_muon: nothing to alter")
+    odd = event._replace(event_type=None, trigger_input_traces=np.asarray(event.trigger_input_traces)[:-1], trigger_output_muon=np.asarray(event.trigger_output_muon)[:-1])
+    r0_odd = source.to_r0(odd)
+    assert np.array_equal(r0.waveform, r0_odd.waveform) and np.array_equal(r0.pedestal, r0_odd.pedestal)
+    assert (r0.trigger_output_patch7 is None) == (r0_odd.trigger_output_patch7 is None)
+    assert r0.trigger_output_patch7 is None or np.array_equal(r0.trigger_output_patch7, r0_odd.trigger_output_patch7)
+    assert source.event_type(odd) == -1 and not r0_odd.event_type
+    assert r0_odd.trigger_input_traces is None and r0_odd.trigger_output_muon is None and not source.fired(r0_odd.trigger_output_muon)
+    with pytest.raises(ValueError, match="no trigger_input_traces"):
+        source.recorded_traces(r0_odd)
 
 
 @pytest.mark.skipif(not FITS, reason="TRIGGERKIT_TEST_FITS is not set (a real SST1M2_*.fits.fz file)")
 def test_conversion_of_a_real_file(tmp_path):
-    """The emulated traces equal the recorded ones at BASELINE_SAMPLE, for almost every patch of the first events (not all: measured on the first 50
+    """The emulated traces equal the recorded ones at sample 6 (BASELINE_SAMPLE), for almost every patch of the first events (not all: measured on the first 50
     events, every patch of 2026-09-22 file 0296, 98.4 % of those of 2026-09-23 file 0000)."""
-    pytest.importorskip("protozfits")
     pytest.importorskip("tables")
     out = str(tmp_path / "real.hdf5")
     assert cr.convert(FITS, out, max_events=50, progress_every=0) == 50
     gap = cr.compare_recorded_emulated(out)
     assert gap["events"] == 50
-    assert gap[f"identical_at_sample_{cr.BASELINE_SAMPLE}"] >= 0.98
+    assert gap["identical_at_sample_6"] >= 0.98
 
 
 @pytest.mark.skipif(not FITS, reason="TRIGGERKIT_TEST_FITS is not set (a real SST1M2_*.fits.fz file)")
 def test_the_waveform_option_chooses_r0alpha_r0_or_both(tmp_path):
     """r0alpha is the recorded traces, r0 the raw pixels with the pedestal that gives the emulated traces; ``both`` has the two, with the same events."""
-    pytest.importorskip("protozfits")
     tables = pytest.importorskip("tables")
     out = {w: str(tmp_path / f"{w}.hdf5") for w in ("r0alpha", "r0", "both")}
     for w, path in out.items():
@@ -85,7 +116,7 @@ def test_the_waveform_option_chooses_r0alpha_r0_or_both(tmp_path):
     assert raw["waveform"].dtype == np.uint16 and raw["waveform"].shape[1] == sst1m.N_PIXELS and raw["pedestal"].shape[1:] == (sst1m.N_PIXELS,)
     assert np.array_equal(raw["event_id"], real["event_id"])
     for row, trace in zip(raw, emulated):                                                       # the FADC of the raw pixels is the emulated trace of the event
-        assert np.array_equal(fadc.triplet_sums(row["waveform"], row["pedestal"]), trace["waveform"])
+        assert np.array_equal(FADC(row["waveform"], row["pedestal"]), trace["waveform"])
     with tables.open_file(out["both"]) as h5, tables.open_file(out["r0alpha"]) as alpha_only:
         assert np.array_equal(h5.root.r0.event.telescope.tel_001.read()["waveform"], raw["waveform"])
         assert np.array_equal(h5.root.r0alpha.event.telescope.tel_001.read()["waveform"], alpha_only.root.r0alpha.event.telescope.tel_001.read()["waveform"])
@@ -95,7 +126,6 @@ def test_the_waveform_option_chooses_r0alpha_r0_or_both(tmp_path):
 
 @pytest.mark.skipif(not FITS, reason="TRIGGERKIT_TEST_FITS is not set (a real SST1M2_*.fits.fz file)")
 def test_pedestal_only_keeps_the_pedestal_events_and_every_table_aligned(tmp_path):
-    pytest.importorskip("protozfits")
     tables = pytest.importorskip("tables")
     whole, only = str(tmp_path / "whole.hdf5"), str(tmp_path / "only.hdf5")
     cr.convert(FITS, whole, max_events=600, progress_every=0, waveform="both")
@@ -116,7 +146,6 @@ def test_pedestal_only_keeps_the_pedestal_events_and_every_table_aligned(tmp_pat
 
 @pytest.mark.skipif(not FITS, reason="TRIGGERKIT_TEST_FITS is not set (a real SST1M2_*.fits.fz file)")
 def test_pedestal_only_of_a_file_without_pedestal_events_is_an_error(tmp_path, monkeypatch):
-    pytest.importorskip("protozfits")
     from triggerkit.FileIO import layout
     monkeypatch.setattr(layout, "PEDESTAL_BIT", 0x1000)                      # a bit no event of the file has
     with pytest.raises(RuntimeError, match="no pedestal event"):
@@ -171,8 +200,7 @@ def test_help_describes_every_option_and_groups_them(capsys):
 
 
 @pytest.mark.skipif(not FITS, reason="TRIGGERKIT_TEST_FITS is not set (a real SST1M2_*.fits.fz file)")
-def test_a_truncated_or_empty_fits_file_is_refused_before_protozfits_reads_it(tmp_path):
-    pytest.importorskip("protozfits")
+def test_a_truncated_or_empty_fits_file_is_refused_before_it_is_read(tmp_path):
     convert_real = cr
     cut = tmp_path / "cut.fits.fz"
     cut.write_bytes(open(FITS, "rb").read(1_000_000))

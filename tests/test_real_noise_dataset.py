@@ -153,11 +153,11 @@ def test_statistics_on_merged_gammas(files, tmp_path):
     assert rows["nsb"]["written"] == 28 and rows["nsb"]["simulated"] == 28 and rows["gamma"]["simulated"] == 2 * 100 * 10
     # the stored scores are the patch7 maximum of the merged events
     ev = s.fold("all", columns=["particle", "event_id", "file"], decide=False)
-    from triggerkit.camera import trigger_numpy as tn
+    from triggerkit.tools.stages_table import beta
     for r in np.flatnonzero(ev["particle"] == 0)[:6]:
         pool = next(load_pool(p) for p in real if s.files[int(ev["file"][r])].endswith(p.split("/")[-1]))
         row = int(np.flatnonzero(pool.event_id == ev["event_id"][r])[0])
-        assert ev["score"][r] == tn.patch7_sums(pool.alpha(row).astype(np.int64)).max()
+        assert ev["score"][r] == beta(pool.alpha(row)).max()
     # on the same noise the gammas score higher than the NSB, and the threshold is chosen when the file is read
     assert np.median(ev["score"][ev["particle"] == 1]) > np.median(ev["score"][ev["particle"] == 0])
     thr, _ = s.threshold_for_nsb_rate("all", 1e6)

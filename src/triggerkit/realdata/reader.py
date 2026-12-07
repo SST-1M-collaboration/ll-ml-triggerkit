@@ -1,25 +1,23 @@
 """Reading of the files of an acquisition: one pass over each ``SST1M<n>_<date>_<run>.fits.fz`` -> a small ``.npz`` (the cache), the slow control, the camera log and the NSB.
 
-This is the only module of :mod:`triggerkit.realdata` that touches the files and the only place where sst1mpipe can be used (``nsb_from_variance``, optional: without it the NSB panel is
-left out). The scores come from :mod:`triggerkit.camera.trigger_numpy` on the traces recorded by the FPGA, which give the same decisions as the FPGA (and the same scores as the sst1mpipe
-emulator: checked on 300 events of 2026-11-14, identical maximum scores, patches and samples).
+The events are read through :mod:`.source` (sst1mpipe). The scores are sst1mpipe's patch7 and TDSCAN (:func:`triggerkit.tools.stages_table.beta` and ``gamma``) on the traces
+recorded by the FPGA, which give the same decisions as the FPGA (checked on the October 2026 acquisitions). The NSB is sst1mpipe's model (:func:`nsb_from_variance`).
 """
 import glob
 import os
-import re
+from functools import lru_cache
 from multiprocessing import Pool
 
 import numpy as np
 
-from triggerkit.camera import trigger_numpy
 from triggerkit.FileIO import layout
-from triggerkit.tools.convert_real import PATCHES_PER_SECTOR, emulated_traces, readout_positions, recorded_traces
+from triggerkit.realdata import source
+from triggerkit.tools.stages_table import beta, gamma
 
-CACHE_VERSION = 5
+CACHE_VERSION = 6           # 6: read through sst1mpipe (swapped modules moved back)
 LAG = 2                      # the TDSCAN output of the FPGA at sample t is our score at t - 2
 FIRST, LAST = 4, 46          # the output samples that count for a pedestal window (42 samples = 168 ns)
 NSB_CHUNK = 100              # pedestal events averaged for one NSB point
-FILE_RE = re.compile(r"SST1M(\d)_(\d{8})_(\d+)\.fits\.fz$")
 PROFILE_SAMPLES = 50         # samples of the recorded trigger window
 PROFILES = ("p7_prof", "td_prof", "p7_pidx", "td_pidx")   # per event, the largest score over the patches at each sample (patch7 sums, TDSCAN register units, not trimmed by LAG) and the patch that holds it: what the flag check and the trigger profile need
 COLUMNS = ("event_type", "clock_s", "p7_fpga", "td_fpga", "p7_max", "p7_patch", "p7_sample", "td_max", "td_patch", "td_sample", "p7_win", "td_win", "trace_sum", "p7_maxB", "td_maxB")
@@ -36,23 +34,15 @@ def list_files(inputs):
     if not paths:
         raise FileNotFoundError(f"no .fits.fz file in {inputs}")
     for p in paths:
-        if not FILE_RE.search(os.path.basename(p)):
+        if not p.endswith(".fits.fz") or source.file_name_info(p) is None:
             raise ValueError(f"{p}: not a SST1M<n>_<date>_<run>.fits.fz file name")
     return paths
 
 
 def file_info(path):
-    """``(camera number, date YYYYMMDD, run)`` of a file name: SST1M2 is telescope 22, its logs are DigicamSlowControl2 and DIGICAM2."""
-    cam, date, run = FILE_RE.search(os.path.basename(path)).groups()
-    return int(cam), date, int(run)
-
-
-def _fired(raw):
-    """True if the FPGA output of an event has at least one 1. The output is packed bits: T samples x 3 sectors x 18 bytes (8 patches per byte, 144 per sector), 2700 bytes for 50 samples."""
-    a = np.asarray(raw)
-    if a.size == 0 or a.size % (3 * PATCHES_PER_SECTOR // 8):
-        return False
-    return bool(a.any())
+    """``(camera number, date YYYYMMDD, run)`` of a file name (:func:`.source.file_name_info`): SST1M2 is telescope 22, its logs are DigicamSlowControl2 and DIGICAM2."""
+    tel_id, date, run = source.file_name_info(path)
+    return tel_id - 20, date, run
 
 
 def cache_path(path, cache_dir):
@@ -74,51 +64,45 @@ def process_file(args):
     import warnings
 
     from astropy.io import fits
-    from protozfits import File
     warnings.filterwarnings("ignore")
     cols = {k: [] for k in COLUMNS + PROFILES}
     variance, v_clock, chunk_var, chunk_clock = [], [], [], []
-    tel_id, positions = None, None
+    tel_id = None
     offset_sum, offset_n = np.zeros(432), np.zeros(432)
-    with File(path) as f:
-        for ev in f.Events:
-            if tel_id is None:
-                tel_id = int(ev.telescopeID)
-                positions = readout_positions(tel_id)
-            alpha = recorded_traces(ev.trigger_input_traces, tel_id, positions)
-            clock = ev.local_time_sec + ev.local_time_nanosec * 1e-9
-            etype = -1 if ev.event_type is None else int(ev.event_type)
-            cols["event_type"].append(etype); cols["clock_s"].append(clock)
-            cols["p7_fpga"].append(_fired(ev.trigger_output_patch7)); cols["td_fpga"].append(_fired(ev.trigger_output_muon))
-            ids = np.asarray(ev.hiGain.waveforms.pixelsIndices)
-            order = np.argsort(ids)
-            samples = np.asarray(ev.hiGain.waveforms.samples).reshape(len(ids), -1)
-            mine = emulated_traces(samples[order], np.asarray(ev.hiGain.waveforms.baselines)[order] / 16, np.asarray(ev.pixels_flags)[order]).astype(np.int64)
-            both = (alpha > 0) & (alpha < 255) & (mine > 0) & (mine < 255)
-            offset_sum += np.where(both, alpha.astype(np.int64) - mine, 0).sum(axis=1); offset_n += both.sum(axis=1)
-            p7 = trigger_numpy.patch7_sums(alpha)
-            td = trigger_numpy.tdscan_register(alpha).astype(np.int32)
-            for tag, full, lag in (("p7", p7, 0), ("td", td, LAG)):
-                score = full[:, :full.shape[1] - lag]
-                k = int(np.argmax(score))
-                cols[tag + "_max"].append(int(score.flat[k])); cols[tag + "_patch"].append(k // score.shape[1]); cols[tag + "_sample"].append(k % score.shape[1])
-                cols[tag + "_win"].append(int(full[:, FIRST - lag:LAST - lag].max()))
-            cols["p7_maxB"].append(int(trigger_numpy.patch7_sums(mine).max()))
-            cols["td_maxB"].append(int(trigger_numpy.tdscan_register(mine).astype(np.int32)[:, :mine.shape[1] - LAG].max()))
-            for tag, full in (("p7", p7), ("td", td)):
-                prof = np.full(PROFILE_SAMPLES, np.iinfo(np.int16).min, np.int16)
-                n_s = min(full.shape[1], PROFILE_SAMPLES)
-                prof[:n_s] = full.max(axis=0)[:n_s]
-                cols[tag + "_prof"].append(prof)
-                pidx = np.zeros(PROFILE_SAMPLES, np.int16)
-                pidx[:n_s] = full.argmax(axis=0)[:n_s]
-                cols[tag + "_pidx"].append(pidx)
-            cols["trace_sum"].append(int(np.asarray(alpha, dtype=np.int64).sum()))
-            if layout.is_pedestal(etype):
-                s = samples.astype(float)
-                variance.append(s.var(axis=1).astype(np.float32)); v_clock.append(clock)
-                if len(variance) == NSB_CHUNK:
-                    chunk_var.append(np.mean(variance, axis=0)); chunk_clock.append(np.median(v_clock)); variance, v_clock = [], []
+    for ev, r0 in source.events(path):
+        if tel_id is None:
+            tel_id = int(ev.telescopeID)
+        alpha = source.recorded_traces(r0)
+        clock = ev.local_time_sec + ev.local_time_nanosec * 1e-9
+        etype = source.event_type(ev)
+        cols["event_type"].append(etype); cols["clock_s"].append(clock)
+        cols["p7_fpga"].append(source.fired(r0.trigger_output_patch7)); cols["td_fpga"].append(source.fired(r0.trigger_output_muon))
+        mine = source.emulated_traces(r0).astype(np.int64)
+        both = (alpha > 0) & (alpha < 255) & (mine > 0) & (mine < 255)
+        offset_sum += np.where(both, alpha.astype(np.int64) - mine, 0).sum(axis=1); offset_n += both.sum(axis=1)
+        p7 = beta(alpha)
+        td = gamma(alpha).astype(np.int32)
+        for tag, full, lag in (("p7", p7, 0), ("td", td, LAG)):
+            score = full[:, :full.shape[1] - lag]
+            k = int(np.argmax(score))
+            cols[tag + "_max"].append(int(score.flat[k])); cols[tag + "_patch"].append(k // score.shape[1]); cols[tag + "_sample"].append(k % score.shape[1])
+            cols[tag + "_win"].append(int(full[:, FIRST - lag:LAST - lag].max()))
+        cols["p7_maxB"].append(int(beta(mine).max()))
+        cols["td_maxB"].append(int(gamma(mine).astype(np.int32)[:, :mine.shape[1] - LAG].max()))
+        for tag, full in (("p7", p7), ("td", td)):
+            prof = np.full(PROFILE_SAMPLES, np.iinfo(np.int16).min, np.int16)
+            n_s = min(full.shape[1], PROFILE_SAMPLES)
+            prof[:n_s] = full.max(axis=0)[:n_s]
+            cols[tag + "_prof"].append(prof)
+            pidx = np.zeros(PROFILE_SAMPLES, np.int16)
+            pidx[:n_s] = full.argmax(axis=0)[:n_s]
+            cols[tag + "_pidx"].append(pidx)
+        cols["trace_sum"].append(int(np.asarray(alpha, dtype=np.int64).sum()))
+        if layout.is_pedestal(etype):
+            s = r0.waveform[0].astype(float)
+            variance.append(s.var(axis=1).astype(np.float32)); v_clock.append(clock)
+            if len(variance) == NSB_CHUNK:
+                chunk_var.append(np.mean(variance, axis=0)); chunk_clock.append(np.median(v_clock)); variance, v_clock = [], []
     if len(variance) >= NSB_CHUNK // 2:
         chunk_var.append(np.mean(variance, axis=0)); chunk_clock.append(np.median(v_clock))
     date = str(fits.getheader(path, "Events")["DATE"])
@@ -173,12 +157,16 @@ def file_start(date_string):
 
 
 def nsb_from_variance(variance, tel_id):
-    """NSB in MHz from the mean pixel variance (1296,) of pedestal events, with sst1mpipe's calibration (``VAR_to_shift`` then ``BLS_to_NSB``, gain 25). None if sst1mpipe cannot be imported."""
-    try:
-        from sst1mpipe.utils.NSB_tools import BLS_to_NSB, VAR_to_shift
-    except Exception:
-        return None
-    return float(np.mean(BLS_to_NSB(VAR_to_shift(variance, tel_id), tel_id, gain=25)))
+    """NSB in MHz, camera mean, from the mean pixel variance (1296,) of pedestal events (ADC²): sst1mpipe's ``SiPMVoltageDropModel.nsb_rate`` (``nsb_tools.default_model()``:
+    baseline-shift spline of the telescope, gain drop, pulse integral; extrapolated outside the variance range of its spline)."""
+    return float(np.mean(_nsb_model().nsb_rate(tel_id, np.asarray(variance, dtype=float)).to_value("MHz")))
+
+
+@lru_cache(maxsize=None)
+def _nsb_model():
+    """sst1mpipe's NSB model (built once per process: it reads the subarray file)."""
+    from sst1mpipe.utils.nsb_tools import default_model
+    return default_model()
 
 
 # ---------------------------------------------------------------- the traces around the first crossing of chosen events
@@ -191,33 +179,30 @@ def extract_file(args):
     those of its brightest neighbour (largest sum over the window), the mean of its neighbours and of all the patches, the share of the centre patch in the score, and the number of patches above the
     threshold at that sample. Returns ``{index: dict}``."""
     path, picks = args
-    from protozfits import File
+    from sst1mpipe.trigger.emulator import score_quantizer
     from triggerkit.camera import sst1m
     clusters = sst1m.patch7_clusters()
+    tdscan = sst1m.tdscan_emulator()
     out = {}
     n_win = WINDOW[1] - WINDOW[0]
-    tel_id, positions = None, None
-    with File(path) as f:
+    with source.open_file(path) as f:
         for i, ev in enumerate(f.Events):
             if i not in picks:
                 continue
-            if tel_id is None:
-                tel_id = int(ev.telescopeID)
-                positions = readout_positions(tel_id)
             algo, thr, m = picks[i]
-            alpha = recorded_traces(ev.trigger_input_traces, tel_id, positions).astype(float)
+            alpha = source.recorded_traces(source.to_r0(ev)).astype(float)
             if algo == "p7":
-                score = trigger_numpy.patch7_sums(alpha).astype(float)
+                score = beta(alpha).astype(float)
                 s0 = m
                 patch = int(np.argmax(score[:, m]))
                 centre = alpha[patch, m] / score[patch, m] if score[patch, m] else np.nan
             else:
-                code, soft = trigger_numpy.tdscan(alpha)
-                score = soft * trigger_numpy.SCORE_UNIT
+                code, soft = score_quantizer(alpha, tdscan.edges), tdscan.scores(alpha)
+                score = soft * sst1m.SCORE_UNIT
                 s0 = m + LAG
                 patch = int(np.argmax(score[:, m]))
-                w = trigger_numpy.RING_WEIGHTS
-                part = sum(w[2 * tap] * code[patch, m + tap - 2] for tap in range(5) if 0 <= m + tap - 2 < code.shape[1])
+                eps_t = tdscan.eps_t
+                part = sum(tdscan.weights[tap, 0] * code[patch, m + tap - eps_t] for tap in range(len(tdscan.weights)) if 0 <= m + tap - eps_t < code.shape[1])
                 centre = part / soft[patch, m] if soft[patch, m] else np.nan
             idx = np.arange(s0 + WINDOW[0], s0 + WINDOW[1])
             valid = (idx >= 0) & (idx < alpha.shape[1])
@@ -244,15 +229,10 @@ def extract_all(paths, picks_by_file, jobs=6, progress=print):
 
 def example_event(path, skip=3):
     """``(recorded, mine)``, both (432, T): the traces the FPGA recorded and our FADC of the raw pixels, for the first non-pedestal event after the first ``skip``."""
-    from protozfits import File
-    with File(path) as f:
+    with source.open_file(path) as f:
         for k, ev in enumerate(f.Events):
-            if k < skip or layout.is_pedestal(-1 if ev.event_type is None else int(ev.event_type)):
+            if k < skip or layout.is_pedestal(source.event_type(ev)):
                 continue
-            tel_id = int(ev.telescopeID)
-            ids = np.asarray(ev.hiGain.waveforms.pixelsIndices)
-            order = np.argsort(ids)
-            samples = np.asarray(ev.hiGain.waveforms.samples).reshape(len(ids), -1)[order]
-            mine = emulated_traces(samples, np.asarray(ev.hiGain.waveforms.baselines)[order] / 16, np.asarray(ev.pixels_flags)[order]).astype(int)
-            return recorded_traces(ev.trigger_input_traces, tel_id).astype(int), mine
+            r0 = source.to_r0(ev)
+            return source.recorded_traces(r0).astype(int), source.emulated_traces(r0).astype(int)
     raise RuntimeError(f"{path}: no non-pedestal event")

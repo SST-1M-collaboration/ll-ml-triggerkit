@@ -1,9 +1,10 @@
 """``RealNoise``: simulated gammas merged on real pedestal events when the batches are read (``triggerkit.data.real_noise``)."""
 import numpy as np
+from sst1mpipe.trigger import TriggerEmulator
 import pytest
 
 from synthetic import write_ctapipe_h5, write_real_raw_h5
-from triggerkit.camera import fadc, sst1m
+from triggerkit.camera import sst1m
 from triggerkit.data import RealNoise
 from triggerkit.data.real_noise import ADC_MAX, NoisePool, RealNoiseOpener, load_pool, shift_signal
 from triggerkit.tools import convert_real, merge
@@ -39,7 +40,7 @@ def test_the_raw_pixels_and_their_pedestal_give_the_emulated_trace():
     np.testing.assert_array_equal(pedestal[flags != 0], np.floor(baseline)[flags != 0])
     np.testing.assert_array_equal(waveform[[5, 6, 7, 900]], np.floor(baseline)[[5, 6, 7, 900], None].astype(np.uint16) * np.ones((1, 12), np.uint16))      # without data: its own pedestal
     np.testing.assert_array_equal(np.delete(waveform, [5, 6, 7, 900], axis=0), np.delete(raw, [5, 6, 7, 900], axis=0))                      # nothing else changes
-    np.testing.assert_array_equal(fadc.triplet_sums(waveform, pedestal), convert_real.emulated_traces(raw, baseline, flags))
+    np.testing.assert_array_equal(TriggerEmulator._compute_trigger_traces(waveform, pedestal), TriggerEmulator._compute_trigger_traces(raw, baseline, flags))
     assert raw is not waveform and (raw[5] != waveform[5]).any()                                                                        # the input is not modified
 
 
@@ -51,8 +52,8 @@ def test_a_dead_pixel_with_a_negative_baseline_survives_the_uint16_of_the_table(
     dead = sst1m.patch_triplets()[7][0]
     baseline[dead], flags[dead] = -3.4, 0
     waveform, pedestal = convert_real.raw_pixels(raw, baseline, flags)
-    stored = fadc.triplet_sums(waveform.astype(np.uint16), pedestal)                              # what the raw r0 table holds, read back
-    np.testing.assert_array_equal(stored, convert_real.emulated_traces(raw, baseline, flags))
+    stored = TriggerEmulator._compute_trigger_traces(waveform.astype(np.uint16), pedestal)                              # what the raw r0 table holds, read back
+    np.testing.assert_array_equal(stored, TriggerEmulator._compute_trigger_traces(raw, baseline, flags))
     assert waveform[dead, 0] == 0 and pedestal[dead] == 0 and (stored[7] < 255).all()
 
 
@@ -70,7 +71,7 @@ def test_the_pool_holds_the_pedestal_events_as_raw_pixels(tmp_path):
     assert pool.waveforms.shape == (10, N_PIXELS, T) and pool.waveforms.dtype == np.uint16 and pool.pedestal.shape == (10, N_PIXELS)
     np.testing.assert_array_equal(pool.event_id, 1000 + np.arange(0, 30, 3))
     assert load_pool(path) is pool                                                                         # read once
-    np.testing.assert_array_equal(pool.alpha(2), fadc.triplet_sums(pool.waveforms[2], pool.pedestal[2]))
+    np.testing.assert_array_equal(pool.alpha(2), TriggerEmulator._compute_trigger_traces(pool.waveforms[2], pool.pedestal[2]))
     assert pool.alpha(2).dtype == np.uint8 and pool.alpha(2).shape == (N_PATCHES, T)
 
 

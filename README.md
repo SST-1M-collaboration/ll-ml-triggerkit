@@ -13,8 +13,11 @@ poetry install                    # core + tests (the exact locked versions)
 poetry install -E qat             # + keras-hexagdly, HGQ2 and hls4ml (fully quantized models and their export)
 poetry install -E hexcnn          # + hex CNN bodies only (keras-hexagdly)
 poetry install -E viewer          # + pyqtgraph, PyQt5: the simtel viewer (`triggerkit-viewer`)
-poetry install -E real            # + protozfits: real SST-1M files (*.fits.fz), the real-data converter, `triggerkit-merge` and `triggerkit-night-report`
 ```
+
+sst1mpipe (git tag `v0.32.0a2`, not on PyPI) is a core dependency: it reads the real SST-1M files (`*.fits.fz`), and its camera matrices and trigger emulator are the numpy
+FADC, patch7 and TDSCAN of triggerkit (the TensorFlow stages are triggerkit's own). It brings ctapipe 0.32 and protozfits; `import triggerkit` loads protozfits with
+`RTLD_DEEPBIND`, otherwise TensorFlow imported before it segfaults (see `triggerkit._load_protozfits`).
 
 `pip` works too (it ignores the lock, so the versions may differ): `pip install -e .`, `pip install -e '.[qat]'`; the tests then need `pip install pytest` (Poetry installs it).
 The commands `triggerkit-convert`, `triggerkit-merge`, `triggerkit-viewer` and `triggerkit-night-report` are created when the package is installed: after an update that adds one,
@@ -131,7 +134,7 @@ to 1785, gamma can be negative). The table keeps the name `r0` (no `r0alpha`): t
 | `--to-process-list LIST` + `--output-dir DIR` | both | instead of `--to-process-file` / `--output-hdf5-file`: a text file with one file per line (`#` for comments), one `DIR/<name>.hdf5` per input; a file already converted is skipped (an output that is not a usable HDF5 file is converted again), a failure is reported and the others go on (exit code 1) |
 | `--rotations 0 120 240` | simulation | write every event in these orientations (default 0): the arrays AND the truth (`true_az`, `true_alt`, `true_core_x`, `true_core_y`) are turned about the optical axis, as rows of the same tables (ids + 1e9 / + 2e9, table `simulation/event/subarray/rotation`); for training, not for an efficiency |
 | `--pedestal-only` | real | convert only the pedestal events (event_type bit 0x8: random triggers, real NSB), skip the others: the real noise of `RealNoise` without the rest of the night (about 70 MB instead of 940 MB with `--waveform r0`) |
-| `--no-emulated` | real | do not write our FADC computed from the raw pixels (halves the file) |
+| `--no-emulated` | real | do not write the emulated FADC (sst1mpipe's) computed from the raw pixels (halves the file) |
 
 An option of the other kind of input is an error, not ignored.
 
@@ -139,8 +142,8 @@ An option of the other kind of input is an error, not ignored.
 * *Simulation*: `r0alpha` and `r1` = the FADC output of the trigger (`alpha`), 432 patches x T samples, uint8 (T = 82 in the production); `dl1` image and `peak_time` (the argmax of the
   noisy waveform, not a true arrival time); `simulation/` shower truth and the true image compressed to the 432 patches. Only the events the telescope triggered on.
 * *Real data*: `r0alpha` = the trigger input traces recorded by the FPGA, 432 x 50 uint8, in the patch order of the simulation files; `real/event/telescope/tel_001` (event id, `event_type`,
-  time, run, telescope, `patch7_fired`, `tdscan_fired`); `real/event/emulated_traces/tel_001` (our FADC from the raw pixels and the recorded baselines); placeholders for what the loader
-  requires (shower truth -1, true image 0), so the loader reads such a file as noise (label 0). Telescopes 21 and 22 only; swapped modules of some periods are not corrected.
+  time, run, telescope, `patch7_fired`, `tdscan_fired`); `real/event/emulated_traces/tel_001` (sst1mpipe's FADC from the raw pixels and the recorded baselines); placeholders for what the loader
+  requires (shower truth -1, true image 0), so the loader reads such a file as noise (label 0). Telescopes 21 and 22 only; the file is read with sst1mpipe, which moves back the swapped modules of its data configuration.
 
 **The extra tables**
 * `--stages` -> `r0_stages/event/telescope/tel_001`: `alpha` (uint8) = the FADC output, `beta` (uint16) = the patch7 sums of alpha (up to 7 x 255 = 1785), `gamma` (int16) = the score of the
@@ -148,7 +151,7 @@ An option of the other kind of input is an error, not ignored.
   fit 8 bits (beta up to 1785, gamma can be negative), which is why they are not the 8-bit channels of the first scripts. For real data they are computed offline from the recorded traces.
 * `--photoelectron-times` -> `simulation/event/telescope/pe_arrival/tel_001`: per patch `n_pe` and `arrival` in samples relative to `readout_time`, without the constant of the production.
   Only events with at least 9 p.e. have a list.
-* `--waveform r0|both` -> `r0/event/telescope/tel_001`: `waveform` (1296, T) uint16, the raw ADC of the pixels, and `pedestal` (1296,) float32, what the FADC subtracts (`triplet_sums(waveform, pedestal)` is the alpha); real data also
+* `--waveform r0|both` -> `r0/event/telescope/tel_001`: `waveform` (1296, T) uint16, the raw ADC of the pixels, and `pedestal` (1296,) float32, what the FADC subtracts (sst1mpipe's `TriggerEmulator._compute_trigger_traces(waveform, pedestal)` is the alpha); real data also
   `pixels_flags`. About 78 kB per real event, 119 kB per simulated one.
 * `--true-signal` -> `simulation/event/telescope/true_signal/tel_001`, on the time axis of the waveform: `true_signal_r0` (int16, 1296 x T: the noise-free signal of each pixel in integer ADC), `true_signal_r0_alpha`
   (int16, 432 x T: the sum of the 3 rounded pixels of each patch, before the clip), `true_signal_fadc` (uint8, the same after the FADC stage: clipped 0-255), `pe_count` (uint8, the photoelectrons whose pulse starts in the sample), `offset`
@@ -161,8 +164,7 @@ An option of the other kind of input is an error, not ignored.
 **Cost** (zlib, per event): `r0` alone about 15 kB (simulation) / 13 kB (real); `--stages` about +109 kB / +74 kB; `--waveform r0` about 78 kB (real) / 119 kB (simulation); `--true-signal` about +2 kB and 0.03 s, its rows streamed to a temporary file; `--stack-stages` makes `r0` and `r1`
 91 kB per event each instead of 15 (file: 185 kB per event, measured on 150 gammas). A real file of 11 982 events takes 21 s and 160 MB with `--no-emulated`.
 
-**Environments**: simulation: ctapipe >= 0.26 and < 0.33 (checked on 0.26 and 0.32, the same output; ctapipe 0.33 reorganised its containers and the converter has not been ported), eventio, and scipy for `--true-signal`. Real data: only protozfits, pytables and numpy (no ctapipe,
-no sst1mpipe): the sst1mpipe 0.9.0 environment is enough, `triggerkit` must be importable. A truncated compressed simtel file is refused (gz, bz2, xz), it would otherwise be read to its
+**Environments**: simulation: ctapipe 0.32, eventio, and scipy for `--true-signal`. Real data: sst1mpipe (a dependency). A truncated compressed simtel file is refused (gz, bz2, xz), it would otherwise be read to its
 end without an error.
 
 ```bash
@@ -269,7 +271,7 @@ A command with the options that exist: a simulation without noise as the source,
 triggerkit-merge --signal r0 --simtel gammas_without_noise.simtel.gz --real real_a.fits.fz real_b.fits.fz --output-hdf5-file merged.hdf5 --true-signal --also-noise-alone
 ```
 
-It needs protozfits (real data), eventio and scipy together: run it in the sst1mpipe 0.9.0 environment. `triggerkit-merge --help` explains everything. Not validated: `--signal r0` on a real noise-free
+`triggerkit-merge --help` explains everything. Not validated: `--signal r0` on a real noise-free
 simulation, and that the gain of the simulated telescope is the one of the camera.
 
 ## Simulated gammas on real noise, on the fly
@@ -281,7 +283,7 @@ simulation, and that the gain of the simulated telescope is the one of the camer
 again for another real file: convert each real file once with `triggerkit-convert --waveform r0 --pedestal-only` (the raw pixels and their pedestal, 78 kB per event, of the pedestal events only: about 70 MB for a night; without `--pedestal-only` the whole night is written, 940 MB), the
 simulation once with `--true-signal`, and give the dataset `Simulation(gamma=..., nsb=RealNoise(real_files, signal="true-signal" | "r0", seed=..., max_shift=...))`; pass `nsb_roll=False` to the dataset and use a window that fits the 50 real samples (`Full()`). Each gamma
 meets a noise event drawn from the pool with a generator seeded by `seed`, the gamma's file name and its event number (reproducible), its peak lands on sample 25 (plus an
-optional random shift). The NSB rows are the pedestal events themselves. The addition is made on the raw pixels, with the arithmetic of `triggerkit-merge` (`true_signal_r0` of the simulation, the pedestal of the real event): checked identical to `triggerkit.tools.merge.merge_pixels` for the same pairs on real data and on synthetic files (0 cell differs); about 0.37 ms per gamma (1.9 ms before the cache of `sst1m.patch_triplets`, measured on the GPU box). More in `docs/real_noise.rst`.
+optional random shift). The NSB rows are the pedestal events themselves. The addition is made on the raw pixels, with the arithmetic of `triggerkit-merge` (`true_signal_r0` of the simulation, the pedestal of the real event): checked identical to `triggerkit.tools.merge.merge_pixels` for the same pairs on real data and on synthetic files (0 cell differs); about 0.22 ms per gamma with sst1mpipe's FADC (0.41 ms with the FADC of 0.3.0, 82 samples, measured on the GPU box on 2026-12-07). More in `docs/real_noise.rst`.
 
 ## Report of a real acquisition: `triggerkit-night-report`
 
@@ -290,8 +292,7 @@ triggerkit-night-report /data/sst1m_2026_11_14 --aux /data/aux_2026_11_14 --outp
 ```
 
 Takes the `*.fits.fz` files of an acquisition where patch7 and the TDSCAN were on together and writes `report.pdf` and its figures: trigger rates, NSB, noise and physics fits, ROC curves,
-patch7 against TDSCAN. The thresholds and the period are found in the slow control and the FPGA decisions. It needs protozfits, scipy and matplotlib, no TensorFlow and no ctapipe, so it also
-runs in the sst1mpipe environment. More in `docs/night_report.rst`.
+patch7 against TDSCAN. The thresholds and the period are found in the slow control and the FPGA decisions. The files are read and the NSB is estimated with sst1mpipe; no TensorFlow. More in `docs/night_report.rst`.
 
 ## Layout
 
@@ -299,11 +300,11 @@ runs in the sst1mpipe environment. More in `docs/night_report.rst`.
   - `TriggerChain.py` — core chain (`train_chain`, `compute_statistics`, `show_trigger_chain`, ...).
   - `Stages/ Loss/ Metric/ Callback/ Statistics/ FileIO/` — building blocks.
   - `data/ models/ training/` — dataset, pluggable bodies, training utilities (added incrementally).
-  - `camera/` — the SST-1M camera tables (patches, patch7 clusters), the numpy FADC (`fadc.py`), the stages after it before any threshold (`trigger_numpy.py`: patch7 sums, TDSCAN
-    scores), the true signal of a simulated event (`true_signal.py`, with its pulse and single-p.e. files in `camera/data/`) and the eventio blocks (`simtel_blocks.py`).
+  - `camera/` — the SST-1M camera tables (`sst1m.py`: patches and patch7 clusters from sst1mpipe's `DigiCam`, the TDSCAN neighbourhoods of any radius, the trigger boards; the numpy
+    FADC, patch7 and TDSCAN are sst1mpipe's), the true signal of a simulated event (`true_signal.py`, with its pulse and single-p.e. files in `camera/data/`) and the eventio blocks (`simtel_blocks.py`).
   - `tools/` — `triggerkit-convert` (`convert.py`, `convert_simtel.py`, `convert_real.py`, `stages_table.py`, `side_tables.py`, `rotated_copies.py`, `file_lists.py`) and `triggerkit-merge` (`merge.py`).
   - `viewer/` — the simtel viewer (`triggerkit-viewer`).
-  - `realdata/` — the report of a real acquisition (`triggerkit-night-report`).
+  - `realdata/` — the reading of the real files through sst1mpipe (`source.py`) and the report of a real acquisition (`triggerkit-night-report`).
   - Per-board trigger (B1X/B2X/B3X): `models/boards.py` (`CameraBoardSplitter`), the `ScatterToBoards` / `UnfoldBoards` / `BoardMax` layers and `TriggerDataset(split="board")`; see `examples/train_hexcnn_boards.py`.
 - `examples/` — train / evaluate / show scripts, one per use (`docs/examples.rst`).
 - `tests/`
@@ -318,8 +319,7 @@ Version 0.x: the API can still change between minor versions; [CHANGELOG.md](CHA
 poetry install
 poetry run pytest   # several hundred tests, CPU only, several minutes (some spawn reader processes)
 ```
-Some tests need a data file and are skipped without it: `TRIGGERKIT_TEST_SIMTEL=FILE.simtel.gz` (a simulation), `TRIGGERKIT_TEST_FITS=FILE.fits.fz` (a real file; needs protozfits, so run them in the
-sst1mpipe environment), `TRIGGERKIT_TEST_HDF5` (a production HDF5 made from that simtel file). The window tests of the viewer (`tests/test_viewer_app.py`) need PyQt5 and pyqtgraph.
+Some tests need a data file and are skipped without it: `TRIGGERKIT_TEST_SIMTEL=FILE.simtel.gz` (a simulation), `TRIGGERKIT_TEST_FITS=FILE.fits.fz` (a real file), `TRIGGERKIT_TEST_HDF5` (a production HDF5 made from that simtel file). The window tests of the viewer (`tests/test_viewer_app.py`) need PyQt5 and pyqtgraph.
 
 ## License
 

@@ -69,14 +69,6 @@ def test_max_events_must_be_at_least_one(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
-def test_an_event_without_recorded_traces_is_refused_with_a_clear_message():
-    from triggerkit.tools.convert_real import recorded_traces
-
-    for raw in (np.zeros(0, dtype=np.uint8), np.zeros(1000, dtype=np.uint8)):
-        with pytest.raises(ValueError, match="no recorded FPGA traces"):
-            recorded_traces(raw, 22)
-
-
 SIMTEL = os.environ.get("TRIGGERKIT_TEST_SIMTEL")
 
 
@@ -88,7 +80,8 @@ def test_a_failure_in_the_middle_of_a_conversion_leaves_no_side_file_and_keeps_t
 
     out = str(tmp_path / "out.hdf5")
     open(out, "wb").write(b"an earlier good output")
-    real = convert_simtel.fadc.triplet_sums
+    import types
+    real = convert_simtel.TriggerEmulator._compute_trigger_traces
     calls = {"n": 0}
 
     def fails_on_the_fourth_event(*args, **kwargs):
@@ -97,7 +90,7 @@ def test_a_failure_in_the_middle_of_a_conversion_leaves_no_side_file_and_keeps_t
             raise RuntimeError("injected failure")
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(convert_simtel.fadc, "triplet_sums", fails_on_the_fourth_event)
+    monkeypatch.setattr(convert_simtel, "TriggerEmulator", types.SimpleNamespace(_compute_trigger_traces=fails_on_the_fourth_event))
     with pytest.raises(RuntimeError, match="injected failure"):
         convert_simtel.convert(SIMTEL, out, max_events=10, progress_every=0, true_signal=True, stages=True, waveform="both")
     assert sorted(os.listdir(tmp_path)) == ["out.hdf5"] and open(out, "rb").read() == b"an earlier good output"       # no .partial, no .tmp, the old file is kept

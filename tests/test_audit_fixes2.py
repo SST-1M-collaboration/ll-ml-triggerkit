@@ -141,14 +141,6 @@ def test_a_pairwise_loss_refuses_a_sample_weight():
             loss(y, p, sample_weight=tf.ones(4))
 
 
-def test_the_register_of_weights_that_do_not_fit_16_bits_is_an_error_not_a_wrap():
-    from triggerkit.camera import sst1m, trigger_numpy as tn
-    alpha = np.full((sst1m.N_PATCHES, 6), 255)
-    with pytest.raises(OverflowError, match="int16"):
-        tn.tdscan_register(alpha, weights=np.ones(10))
-    assert tn.tdscan_register(alpha).dtype == np.int16                                    # the deployed weights fit
-
-
 # ------------------------------------------------------------------------------------------------------------------------------ the command line
 def test_bad_arguments_are_argparse_errors_not_tracebacks(tmp_path):
     from triggerkit.tools import convert, merge

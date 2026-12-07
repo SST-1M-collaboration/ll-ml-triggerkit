@@ -28,7 +28,7 @@ per patch, for the events the telescope triggered on.
    **The name of a waveform table says what it holds.** ``r0`` is the RAW waveform, 1296 pixels x T samples, ``uint16`` ADC, with the ``pedestal`` of the event; the FADC
    (pedestal subtraction, sum of the 3 pixels of each patch, clip to 0-255) is applied when it is read. ``r0alpha`` is the FADC output, 432 patches x T, ``uint8``. The loader
    takes ``r0alpha`` when the file has it and the FADC of ``r0`` otherwise. For a simulation both give exactly the same events; for real data they do not: the ``r0alpha`` is what the FPGA recorded and
-   the FADC of ``r0`` is our own (the ``emulated_traces``), identical at sample 6 for almost every patch (every patch of the first 50 events of 2026-09-22 file 0296, 98.4 % of those of 2026-09-23 file 0000) and on 82.5 % of all the samples of a file of the 2026-10-26 session (97.7 % on one of 2026-09-23) (the FPGA updates its baseline all the time, the file holds a snapshot). A file converted before this layout (an ``r0`` of 432 patches) is
+   the FADC of ``r0`` is sst1mpipe's (the ``emulated_traces``), identical at sample 6 for almost every patch (every patch of the first 50 events of 2026-09-22 file 0296, 98.4 % of those of 2026-09-23 file 0000) and on 82.5 % of all the samples of a file of the 2026-10-26 session (97.7 % on one of 2026-09-23) (the FPGA updates its baseline all the time, the file holds a snapshot). A file converted before this layout (an ``r0`` of 432 patches) is
    refused with a message to convert it again. ``--stack-stages`` keeps its own ``r0`` (the stack of three, written for the readers of ``np.stack``) and is not read by the loader.
 
 .. warning::
@@ -95,7 +95,7 @@ An option of the other kind of input is an error, not ignored.
        :doc:`real_noise` without the rest of the night: about 70 MB instead of 940 MB with ``--waveform r0``. A file without a pedestal event is an error
    * - ``--no-emulated``
      - real
-     - do not write our FADC computed from the raw pixels (halves the file)
+     - do not write the emulated FADC (sst1mpipe's) computed from the raw pixels (halves the file)
 
 What a file contains
 --------------------
@@ -106,9 +106,9 @@ compressed to the 432 patches. Only the events the telescope triggered on.
 
 **Real data**: ``r0alpha`` = the trigger input traces recorded by the FPGA, 432 x 50 ``uint8``, in the patch order of the simulation files;
 ``real/event/telescope/tel_001`` (event id, ``event_type``, time, run, telescope, ``patch7_fired``, ``tdscan_fired``);
-``real/event/emulated_traces/tel_001`` (our FADC from the raw pixels and the recorded baselines); placeholders for what the loader requires
-(shower truth -1, true image 0), so the loader reads such a file as noise (label 0). Telescopes 21 and 22 only; swapped modules of some
-periods are not corrected.
+``real/event/emulated_traces/tel_001`` (sst1mpipe's FADC from the raw pixels and the recorded baselines); placeholders for what the loader requires
+(shower truth -1, true image 0), so the loader reads such a file as noise (label 0). Telescopes 21 and 22 only; the file is read with sst1mpipe,
+which moves back the swapped modules of its data configuration.
 
 The extra tables
 ~~~~~~~~~~~~~~~~
@@ -128,7 +128,7 @@ The extra tables
 
 ``--waveform r0`` or ``both`` -> ``r0/event/telescope/tel_001``
    ``waveform`` ``(1296, T)`` ``uint16``: the raw ADC of the pixels (in ``pixels_indices`` order for real data); ``pedestal`` ``(1296,)`` ``float32``: the pedestal the FADC subtracts
-   (simulation: the camera monitoring of the file; real data: the recorded baseline divided by 16, floored). ``triplet_sums(waveform, pedestal)`` is exactly the alpha
+   (simulation: the camera monitoring of the file; real data: the recorded baseline divided by 16, floored). sst1mpipe's ``TriggerEmulator._compute_trigger_traces(waveform, pedestal)`` is exactly the alpha
    (real data: the ``emulated_traces``). Real data also have ``pixels_flags`` ``(1296,)`` ``uint8`` (0: the camera had no data for the pixel); such a pixel is written as its own pedestal, so
    that it contributes 0 as in the emulated trace, the only place where the raw ADC is not the file's. The pedestal events (``event_type`` with the bit 0x8) of such a file are the
    real noise of :doc:`real_noise`. About 78 kB per real event (50 samples, a night file of 11 982 events: 940 MB) and 119 kB per simulated event (82 samples: the raw pixels
@@ -152,9 +152,8 @@ Per event, zlib: ``r0alpha`` alone about 15 kB (simulation) / 13 kB (real); ``--
 Environments
 ------------
 
-* Simulation: ctapipe >= 0.26 and < 0.33 (checked on 0.26 and 0.32, the same output; ctapipe 0.33 reorganised its containers and the converter has not been ported to it), eventio, and scipy for ``--true-signal``.
-* Real data: only protozfits, pytables and numpy (no ctapipe, no sst1mpipe): the sst1mpipe 0.9.0 environment is enough, ``triggerkit`` must
-  be importable. That environment is Python 3.10 and the package needs 3.12, so it cannot be installed there: use ``PYTHONPATH=.../ll-ml-triggerkit/src python -m triggerkit.tools.convert ...``.
+* Simulation: ctapipe 0.32, eventio, and scipy for ``--true-signal``.
+* Real data: sst1mpipe (a dependency of the package): ``protozfits.File`` and sst1mpipe's ``fill_r0_event`` (:mod:`triggerkit.realdata.source`).
 * The files written by ctapipe (``r0alpha``, ``r1``, ``dl1`` of a simulation) are compressed with blosc: a plain ``h5py`` needs ``import hdf5plugin`` to read them; the tables written by this package (the raw ``r0``, the stages, the merge tables) are zlib.
 
 A truncated compressed simtel file is refused (gz, bz2, xz): it would otherwise be read to its end without an error.

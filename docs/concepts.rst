@@ -14,7 +14,7 @@ The deployed chain, which ``triggerkit`` reproduces in numpy and in TensorFlow, 
 3. **TDSCAN**: a sliding window over time and over the neighbouring patches, with power-of-2 ring weights. Its score is compared with a
    threshold (at 50 kHz of night-sky background: TDSCAN 8.109, patch7 222).
 
-The numpy versions are in ``triggerkit.camera`` (``fadc.py``, ``trigger_numpy.py``); the TensorFlow stages are in ``triggerkit.Stages``.
+The numpy versions are sst1mpipe's (``TriggerEmulator._compute_trigger_traces``, ``DigiCam.cluster_7_matrix``, ``TriggerTDSCANEmulator``, see :mod:`triggerkit.camera.sst1m`); the TensorFlow stages are in ``triggerkit.Stages``.
 
 Data layout
 -----------

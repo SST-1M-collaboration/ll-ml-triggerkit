@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from eventio.simtel import SimTelFile
 
-from triggerkit.camera import fadc, simtel_blocks, sst1m
+from triggerkit.camera import simtel_blocks, sst1m
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 DEFAULT_PULSE = os.path.join(DATA, "pulse_out_tel2.txt")
@@ -270,11 +270,12 @@ class TrueSignalModel:
 
     @staticmethod
     def fadc_of(pixel_signal):
-        """The FADC stage applied to a noise-free pixel signal (n_pixels, ns) in ADC: ``(432, ns)`` int, what the trigger would see without noise. Each pixel is rounded
-        to the nearest integer ADC (the digitisation; a real pixel also has a pedestal and noise, none here), then ``triggerkit.camera.fadc.triplet_sums`` with a zero
+        """The FADC stage applied to a noise-free pixel signal (n_pixels, ns) in ADC: ``(432, ns)`` uint8, what the trigger would see without noise. Each pixel is rounded
+        to the nearest integer ADC (the digitisation; a real pixel also has a pedestal and noise, none here), then the FADC of sst1mpipe (``TriggerEmulator._compute_trigger_traces``) with a zero
         pedestal: upper clip at 4095, sum of the 3 pixels of the patch's triplet, clip to [0, 255]. Rounding to nearest is a choice: sim_telarray truncates after adding a
         fractional pedestal, which averages to the same thing over the pixels."""
-        return fadc.triplet_sums(np.rint(pixel_signal), np.zeros(sst1m.N_PIXELS))
+        from sst1mpipe.trigger import TriggerEmulator
+        return TriggerEmulator._compute_trigger_traces(np.rint(pixel_signal), np.zeros(sst1m.N_PIXELS))
 
     @staticmethod
     def pixel_adc_of(pixel_signal):

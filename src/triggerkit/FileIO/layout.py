@@ -1,7 +1,7 @@
 """Where the waveforms live in a converted HDF5 file, and what each one is. The name of the table says what it holds:
 
 ``r0``        the RAW waveform: ``(1296, T)`` ``uint16`` ADC of the pixels, with its ``pedestal`` ``(1296,)`` (the baseline the FADC subtracts), one row per event. The FADC
-              stage (:func:`triggerkit.camera.fadc.triplet_sums`) is applied when it is read.
+              stage (:func:`sst1mpipe.trigger.TriggerEmulator._compute_trigger_traces`) is applied when it is read.
 ``r0alpha``   the FADC output: ``(432, T)`` ``uint8``, the 432 patch triplets after the pedestal subtraction, the triplet sum and the clip to [0, 255]. It is the R0 alpha of the
               trigger (for real data: the traces RECORDED by the FPGA).
 
@@ -24,7 +24,7 @@ TELESCOPES = "event/telescope"
 TRUE_SIGNAL = "simulation/event/telescope/true_signal"
 TRUE_SIGNAL_R0 = "true_signal_r0"
 TRUE_SIGNAL_R0_ALPHA = "true_signal_r0_alpha"
-PEDESTAL_BIT = 0x8                              # bit of the event_type of a real event: a pedestal event (CameraEventType.INTERNAL: a random trigger, real NSB with no trigger bias)
+PEDESTAL_BIT = 0x8                              # bit of the event_type of a real event: a pedestal event (sst1mpipe's CameraEventType.INTERNAL, checked by the tests: a random trigger, real NSB with no trigger bias)
 ORDER = (R0_ALPHA, R0, R1)                      # the tables a reader looks for the events in, in this order
 
 

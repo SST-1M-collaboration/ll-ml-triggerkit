@@ -103,10 +103,10 @@ a run at that size. **For a large production, convert the pedestals once** (abou
 
 The merged file never holds the raw ``r0`` nor the emulated traces: it has ``r0alpha`` and, with ``--stages`` (add it to the command above), ``r0_stages`` (``alpha``, ``beta``, ``gamma``). With or without ``--seed`` the command is the same; only the pairing changes. The merge reads the simtel files itself, so the noise-free gammas are not converted first.
 
-The conversion runs in the sst1mpipe environment (``PYTHONPATH=.../src python -m triggerkit.tools.convert``, see below).
+The real files are read with sst1mpipe, a dependency of the package (:mod:`triggerkit.realdata.source`).
 
 The script is ``src/triggerkit/tools/merge.py``: ``triggerkit-merge ARGS``, or ``PYTHONPATH=/path/to/ll-ml-triggerkit/src python /path/to/ll-ml-triggerkit/src/triggerkit/tools/merge.py ARGS``, or ``python -m triggerkit.tools.merge ARGS``
-(without the package installed, the ``PYTHONPATH`` is needed; the sst1mpipe environment cannot install it).
+(without the package installed, the ``PYTHONPATH`` is needed).
 
 The simplest command (ordinary simtel files; each gamma is put at sample 25, the middle of the 50-sample window, of a real pedestal event):
 
@@ -222,7 +222,7 @@ A real file of 11 982 events has 871 pedestal events (about 7 %): stop the merge
 Requirements and limits
 -----------------------
 
-It needs protozfits (real data), eventio and scipy together: run it in the sst1mpipe 0.9.0 environment. Not validated: ``--signal r0`` on a real
+Not validated: ``--signal r0`` on a real
 noise-free simulation, and that the gain of the simulated telescope is the one of the camera.
 
 .. seealso::

@@ -8,7 +8,6 @@ from astropy import units as u
 from ctapipe.instrument import CameraGeometry
 
 from triggerkit.FileIO import layout
-from triggerkit.camera import fadc
 
 # Ensure HDF5 can find filter plugins bundled with hdf5plugin.
 _plugin_path = os.environ.get("HDF5_PLUGIN_PATH")
@@ -25,7 +24,7 @@ class FileOpenerCTAOHDF5:
     """Events of a converted HDF5 file, one tuple per event (see ``__next__``).
 
     The waveform is the FADC output, ``(432, T)``: read from the ``r0alpha`` table when the file has it, computed from the raw ``r0`` table (``(1296, T)`` pixels and their ``pedestal``,
-    :func:`triggerkit.camera.fadc.triplet_sums`) when it has not (:mod:`triggerkit.FileIO.layout`). A file of an older layout (an ``r0`` of 432 patches) raises a ``ValueError``.
+    :func:`sst1mpipe.trigger.TriggerEmulator._compute_trigger_traces`) when it has not (:mod:`triggerkit.FileIO.layout`). A file of an older layout (an ``r0`` of 432 patches) raises a ``ValueError``.
 
     Parameters
     ----------
@@ -420,7 +419,8 @@ class FileOpenerCTAOHDF5:
             return self._normalize_waveform_no_channel(waveform)            # (n_pix, n_samples)
         if self.raw_waveform:
             return waveform                                                  # (1296, T) uint16
-        return fadc.triplet_sums(waveform, np.asarray(event["pedestal"])).astype(np.uint8)       # (432, T): the FADC output of the raw pixels
+        from sst1mpipe.trigger import TriggerEmulator
+        return TriggerEmulator._compute_trigger_traces(np.asarray(waveform), np.asarray(event["pedestal"]))       # (432, T) uint8: the FADC output of the raw pixels (sst1mpipe)
 
     def _column(self, row, names, name, dtype):
         if name not in names:

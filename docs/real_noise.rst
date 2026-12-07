@@ -136,7 +136,7 @@ Two things can still make a gamma differ from ``triggerkit-merge`` run on the sa
 gaussian pulses; not measured on the production), and the gamma is shifted by one sample more or less, both being valid. And a shift that needs the start of a pulse that comes before the first sample
 of the 82-sample table (``triggerkit-merge`` re-evaluates the model there, a table cannot). The unit tests compare the two with the same peak and shift, where they are identical.
 
-Cost: about 0.37 ms per gamma (1.9 ms before the cache of ``sst1m.patch_triplets``; measured on the GPU box), and 130 kB per pedestal event in memory (a night file: 871 pedestal events, 113 MB) instead of 43 kB. The
+Cost: about 0.22 ms per gamma with sst1mpipe's FADC (0.41 ms with the FADC of 0.3.0, 82 samples; measured on the GPU box on 2026-12-07), and 130 kB per pedestal event in memory (a night file: 871 pedestal events, 113 MB) instead of 43 kB. The
 raw file of a night is 78 kB per event on disk (every event of the night, not only the pedestal ones; only the pedestal rows are read).
 
 Things to keep in mind

@@ -9,7 +9,7 @@ Usage::
 * ``OUT/cache``: one small ``.npz`` per raw file (the only slow step: about 3 ms per event; a second run reuses it), ``OUT/figures``: the PNGs, ``OUT/report.pdf``: everything.
 
 The analysed period is the pair of thresholds, in the slow control, with both patch7 and the TDSCAN firing (see :mod:`triggerkit.realdata.period`). When there is none, the report holds the first page and
-the rate / NSB figure only. Run it in an environment that has ``protozfits`` (and, for the NSB, sst1mpipe); put ``ll-ml-triggerkit/src`` on ``PYTHONPATH`` when the package is not installed.
+the rate / NSB figure only. The files are read and the NSB is estimated with sst1mpipe (a dependency of triggerkit).
 """
 import argparse
 import datetime as dt
@@ -55,8 +55,7 @@ def run(inputs, output, aux=None, jobs=6, log=print):
     pair, allpairs = period.operating_pair(A)
     nsb = None
     if len(A["nsb_var"]):
-        values = [reader.nsb_from_variance(v, A["tel_id"]) for v in A["nsb_var"]]
-        nsb = None if values[0] is None else np.array(values)
+        nsb = np.array([reader.nsb_from_variance(v, A["tel_id"]) for v in A["nsb_var"]])
 
     info = [(f"SST1M{camera} (telescope {A['tel_id']}), {date}: patch7 and TDSCAN, automatic report", True),
             (f"files {A['files'][0]} .. {A['files'][-1]} ({len(paths)} files, {len(A['utc'])} events, UTC {_hms(A['utc'].min())} - {_hms(A['utc'].max())})", False),

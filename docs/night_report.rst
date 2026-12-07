@@ -9,8 +9,7 @@ Nothing has to be said about the thresholds or the period: they are found in the
    PYTHONPATH=/path/to/ll-ml-triggerkit/src python -m triggerkit.realdata.report \
        /data/sst1m_2026_11_14 --aux /data/aux_2026_11_14 --output night_report --jobs 6
 
-(``triggerkit-night-report`` with the package installed.) It needs ``protozfits``, scipy and matplotlib; for the NSB estimate it also needs sst1mpipe (``NSB_tools``), without which that panel says so and the
-rest is unchanged. It does not import TensorFlow or ctapipe, so it runs in the sst1mpipe environment (Python 3.10) as :mod:`triggerkit.tools.convert_real` does.
+(``triggerkit-night-report`` with the package installed.) The files are read with sst1mpipe (:mod:`triggerkit.realdata.source`, swapped modules moved back) and the NSB is sst1mpipe's model (``nsb_tools``). It does not import TensorFlow.
 
 Inputs
 ------
@@ -24,7 +23,7 @@ What it does
 ------------
 
 1. **Reading** (:mod:`triggerkit.realdata.reader`): for each event the largest patch7 sum and TDSCAN score, their patch, the FPGA decisions, the camera clock, computed from the traces recorded by the FPGA with
-   :mod:`triggerkit.camera.trigger_numpy`. They are identical to the ones of the sst1mpipe emulator (checked on a whole file of 11 972 events, all columns). Per 100 pedestal events, the mean pixel variance.
+   sst1mpipe's patch7 and TDSCAN (:func:`triggerkit.tools.stages_table.beta` and ``gamma``). Per 100 pedestal events, the mean pixel variance.
 2. **Period** (:mod:`triggerkit.realdata.period`): each file is placed in time with its header ``DATE`` and the camera clock, shifted by the few seconds (-60 to +60 s) for which the thresholds of the slow control
    reproduce the FPGA decisions best. An algorithm is *on* for a pair of thresholds if it fires at least 5 recorded events per second. The analysed period is the pair with both on that holds the most events; the other pairs
    are listed on the first page. With no such pair the report keeps the rate and NSB figure only.

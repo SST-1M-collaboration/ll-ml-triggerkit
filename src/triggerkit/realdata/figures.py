@@ -84,9 +84,9 @@ def evolution(A, d, camera_log=None, nsb_values=None, analysed=None):
         inside = (tn >= lo) & (tn <= hi)
         ax[2].plot(_datetimes(tn[inside]), nv[inside], "o-", color="#b8860b", ms=2.5, lw=0.8)
         ax[2].set_ylabel("NSB (MHz)"); ax[2].margins(y=0.3)
-        ax[2].set_title("Estimated NSB, camera mean (pixel variance of the pedestal events, sst1mpipe NSB_tools; extrapolated outside its calibrated range)", fontsize=10)
+        ax[2].set_title("Estimated NSB, camera mean (pixel variance of the pedestal events, sst1mpipe nsb_tools model; extrapolated outside the range of its spline)", fontsize=10)
     else:
-        ax[2].text(0.5, 0.5, "NSB not estimated: sst1mpipe (NSB_tools) cannot be imported in this environment", ha="center", va="center", transform=ax[2].transAxes)
+        ax[2].text(0.5, 0.5, "NSB not estimated: no pedestal events", ha="center", va="center", transform=ax[2].transAxes)
     ax[2].grid(alpha=0.3)
     if analysed is not None:
         for a in ax:
@@ -746,7 +746,7 @@ def chain_validation(x, d, algo, chain, example, nsb=None, nsb_utc=None):
         axn.plot(tn[keep], nsb[keep], "o", color="#b8860b", ms=3)
     axn.axhline(0, color="grey", lw=0.6); axn.margins(y=0.25)
     axn.set(ylabel="NSB (MHz)", xlabel="minutes since the first event of the analysed period")
-    axn.set_title("estimated NSB, camera mean (from the pixel variance, sst1mpipe NSB_tools)", fontsize=8.5, loc="left", pad=3, color="dimgrey")
+    axn.set_title("estimated NSB, camera mean (from the pixel variance, sst1mpipe nsb_tools model)", fontsize=8.5, loc="left", pad=3, color="dimgrey")
     fig.suptitle(f"Chain {chain}: start from the {'trigger traces recorded by the FPGA, redo the ' + name if chain == 'A' else 'raw waveforms (R0), redo the FADC then the ' + name}  -  {_day(d)}, {len(files)} files", fontsize=12.5, weight="bold", color=color)
     return fig
 

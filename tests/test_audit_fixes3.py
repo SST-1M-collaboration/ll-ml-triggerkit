@@ -210,7 +210,8 @@ def test_a_watched_training_type_is_read_on_its_validation_files_only(pipeline_f
 
 def test_rotations_turn_a_raw_r0_with_the_pixel_table_consistently_with_the_patches():
     tf = pytest.importorskip("tensorflow")
-    from triggerkit.camera import fadc, sst1m
+    from sst1mpipe.trigger import TriggerEmulator
+    from triggerkit.camera import sst1m
     from triggerkit.data import TriggerDataset
     from triggerkit.data.simulation import PARTICLES
     ds = TriggerDataset.__new__(TriggerDataset)
@@ -228,8 +229,8 @@ def test_rotations_turn_a_raw_r0_with_the_pixel_table_consistently_with_the_patc
     turned = out["waveform"].numpy()
     assert turned.shape == raw.shape                                                       # it was cut to (6, 1, 432, 4)
     for b in range(6):
-        alpha_of_turned = fadc.triplet_sums(turned[b, 0].astype(np.float32), out["pedestal"].numpy()[b].astype(np.float32))
-        alpha = fadc.triplet_sums(raw[b, 0].astype(np.float32), ped[b].astype(np.float32))
+        alpha_of_turned = TriggerEmulator._compute_trigger_traces(turned[b, 0].astype(np.float32), out["pedestal"].numpy()[b].astype(np.float32))
+        alpha = TriggerEmulator._compute_trigger_traces(raw[b, 0].astype(np.float32), ped[b].astype(np.float32))
         candidates = [alpha[perm] for perm in ds._rotation_index]
         assert any(np.array_equal(alpha_of_turned, c) for c in candidates)              # the FADC of the turned pixels is the turned FADC
 
@@ -286,6 +287,6 @@ def test_the_shower_index_is_read_in_one_go(tmp_path, monkeypatch):
 def test_merge_in_order_from_converted_pedestals_needs_no_protozfits(tmp_path, monkeypatch):
     from triggerkit.tools import merge
     real = write_real_raw_h5(tmp_path / "ped.hdf5", n_events=6)
-    monkeypatch.setitem(sys.modules, "protozfits", None)                                  # an environment without protozfits (trigger312)
+    monkeypatch.setitem(sys.modules, "protozfits", None)                                  # protozfits unavailable: the converted HDF5 path must not need it
     events = list(merge.real_noise_events([real]))
     assert len(events) == 6 and events[0]["raw"].shape[0] == N_PIX * 3

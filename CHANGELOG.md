@@ -2,6 +2,48 @@
 
 All notable changes to `ll-ml-triggerkit`. The format follows [Keep a Changelog](https://keepachangelog.com/); the version is 0.x: the API can still change between minor versions.
 
+## [Unreleased]
+
+sst1mpipe becomes a core dependency: it reads the real files, and its camera matrices and trigger emulator are now the numpy FADC, patch7 and TDSCAN of the package. Nothing is computed twice in numpy any more. The TensorFlow stages are still triggerkit's own. Checked against 0.3.0 on the GPU box, with the same results on: the conversion of a real night file (tel 22, `--waveform both --stages`), a tel 21 file and a simulation; the camera tables; the FADC, patch7 and TDSCAN on 350 events; `triggerkit-merge` (in order and with a seed); the night-report cache (apart from the order of `nsb_var`, below); the outputs of the qat7 ring model; and its hls4ml export (C simulation identical to the trained model).
+
+### Removed
+- `triggerkit.camera.trigger_numpy` and `triggerkit.camera.fadc`. Their replacements:
+
+  | Removed | Use instead |
+  |---|---|
+  | `fadc.triplet_sums` (FADC) | `sst1mpipe.trigger.TriggerEmulator._compute_trigger_traces(waveform, baseline, pixel_flags)`: one event `(1296, T)`, the floor of the baseline, the pixels clipped at 4095, uint8. The batch input `(B, 1296, T)` and `clip_output=False` are gone: `sst1m.digicam().patch_matrix.dot(np.minimum(waveform - np.floor(baseline)[:, None], 4095))` gives the signed sums. |
+  | `fadc.CLIP_LEVEL`, `fadc.OUTPUT_MAX` | 4095 and 255, inside `_compute_trigger_traces` |
+  | `trigger_numpy.patch7_sums` | `stages_table.beta`, which is `sst1m.digicam().cluster_7_matrix.dot` |
+  | `trigger_numpy.tdscan` / `tdscan_register` | `sst1m.tdscan_emulator().scores` (the deployed TDSCAN, floating point), or `stages_table.gamma` (register units, score x 128). The 4-bit input quantizer is `sst1mpipe.trigger.emulator.score_quantizer`. |
+  | `trigger_numpy.EDGES`, `RING_WEIGHTS`, `SCORE_UNIT` | `sst1m.tdscan_emulator().edges` and `.weights` ((5, 2): centre, neighbours for t-2 ... t+2), `sst1m.SCORE_UNIT` |
+
+  The numpy TDSCAN with settings other than the deployed ones (`eps_xy` != 1, `share_neighbors=False`, `edges=None`, added in 0.3.0) is gone. Only the TensorFlow `TDSCAN` layer has them now.
+- From `triggerkit.tools.convert_real`: `SECTOR_ORDER`, `PATCHES_PER_SECTOR`, `BASELINE_SAMPLE` and `readout_positions` (sst1mpipe now gives the patch order of each telescope). `recorded_traces` and `emulated_traces` moved to `triggerkit.realdata.source` and take the R0 container of an event.
+- From `triggerkit.realdata.reader`: `FILE_RE`. `triggerkit.realdata.source.file_name_info` reads the file names with sst1mpipe.
+- From `triggerkit.viewer.core`: `r0alpha`, `tdscan_score`, `patch7_sums`, `EDGES` and `RING_WEIGHTS`. The viewer computes the same values with sst1mpipe.
+- `camera_config.cfg` is no longer shipped. `triggerkit.camera.sst1m` reads sst1mpipe's copy and takes the patches and patch7 clusters from `DigiCam.patch_matrix` / `cluster_7_matrix`. The tables are unchanged: a test checks them against the cfg columns.
+- The `real` extra: the real files need nothing extra any more.
+
+### Changed (breaking)
+- `sst1mpipe` 0.32.0a2 is required. It is a git tag (`github.com/SST-1M-collaboration/sst1mpipe`, not on PyPI), so the installation needs access to that repository. It brings `protozfits`. ctapipe is pinned `~0.32.0` (it was `>=0.29,<0.33`) and astropy `>=7`.
+- Everything that reads the camera tables needs sst1mpipe, so an environment that cannot install it (Python < 3.12, ctapipe < 0.32, astropy < 7) cannot run it. That covers loading or building a model with the `FADC`, `DigitalSum` or `TDSCAN` stages or with `ScatterToBoards` / `models.boards.patch_geometry`, the rotations (`camera.rotation`, `TriggerDataset(gamma_rotations=...)`) and the conversions. An hls4ml export environment in Python 3.10 (ctapipe 0.28, astropy 6) can no longer load such models with this version. A Python 3.12 environment with hgq2 0.1.9 and hls4ml 1.3.0 takes sst1mpipe without changing any of its packages.
+- The FADC output is now uint8 everywhere: `merge.merge_pixels`, the FADC of the true signal (`camera.true_signal`) and the alpha of `RealNoise` were int32 (same values, 0 to 255). Code that subtracts two of these traces must cast them first, or the difference wraps around.
+- Night report: the NSB comes from `sst1mpipe.utils.nsb_tools.default_model().nsb_rate`. It replaces `NSB_tools.VAR_to_shift` + `BLS_to_NSB` (gain 25), which are not in sst1mpipe 0.32, so the NSB values of the reports change. The cache version is now 6, so the caches of 0.3.0 are recomputed and the two models are never mixed. The pixel variance stored in the cache is now in pixel id order (it was in readout order): same values, same camera mean.
+- The modules wired to each other's place are moved back in the real files, for the pixels and the trigger traces. The list is sst1mpipe's (`sst1mpipe_data_config.json`): tel 22 from 2023-09-01 to 2024-07-18, tel 21 from 2025-12-17 12:00 to 2026-01-15 12:00 (UTC). `SST1MEventSource` alone does not apply it. Files converted before this version are not corrected and carry no marker. Checked on 2026-12-07: none of the converted real files on the GPU box (21) and on the local PC (9), dated 2026-01-21 (tel 21), 2026-10-26 and 2026-11-14 (tel 22), falls in these periods.
+
+### Added
+- `triggerkit.realdata.source` is the one place that reads the real files. A file is opened with `protozfits.File`, which keeps the reading by position that the merge needs. Each event is decoded by sst1mpipe's `fill_r0_event`, the decoder of `SST1MEventSource`.
+- Tests:
+  - `tests/test_trigger_stages.py` checks the deployed TDSCAN defaults, `beta` and `gamma` against their definition, and the TensorFlow `TDSCAN` layer against sst1mpipe's emulator. Its offline patch-order test checks the patch of each pixel, the patch7 clusters and the order of the recorded traces of tel 21 and 22 against `camera_config.cfg`.
+  - `tests/test_sst1mpipe_integration.py` checks the pedestal bit, the NSB model and the segfault below. The segfault script was checked to crash without `import triggerkit`.
+
+### Fixed
+- TensorFlow followed by sst1mpipe (or `ctapipe.io.EventSource`, which loads the sst1mpipe plugin) in the same process segfaulted at the first training step: the protobuf bundled by protozfits bound to TensorFlow's copy. `import triggerkit` now loads protozfits with `RTLD_DEEPBIND`, so import triggerkit before TensorFlow uses protozfits. The modules protozfits imports (numpy, `astropy.io.fits`, protobuf) are imported first with the normal flags, so that the flag applies to protozfits' own libraries only.
+
+### Changed
+- An empty or unknown `event_type`, or a malformed trigger output (a size that is not a multiple of one sample), no longer stops the conversion, the merge or the night report: `fill_r0_event` would refuse such an event, so `source.to_r0` decodes a copy with these fields cleared. The tables keep the true `event_type` (-1 when it is empty), and the malformed output counts as not fired. That was already the case in the night report of 0.3.0; the converter of 0.3.0 counted a malformed output as fired when it had a non-zero byte. Malformed `trigger_input_traces` still stop the conversion and the night report of the file, as in 0.3.0.
+- A pixel flagged as valid with a negative baseline gets a pedestal of 0 (sst1mpipe: `max(baseline, 0) / 16`) instead of the floor of its negative baseline. A valid DigiCam baseline is about 200 ADC; only pixels without data have been seen negative, and they contribute 0 either way.
+
 ## [0.3.0] - 2026-12-03
 
 ### Added

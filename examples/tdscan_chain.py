@@ -5,7 +5,7 @@ architecture and its pinned weights live in exactly one place instead of being c
 (and silently drifting) across ``show_tdscan_chain.py``, ``train_tdscan.py`` and
 ``stats_tdscan.py``. It is ``TDSCANBody(...).build(chain)`` with the deployed settings.
 
-The defaults below are the deployed chain (the TDSCAN of the FPGA, of ``triggerkit.camera.trigger_numpy`` and of
+The defaults below are the deployed chain (the TDSCAN of the FPGA, of sst1mpipe's ``TriggerTDSCANEmulator`` defaults and of
 the statistics files): eps_xy=1, eps_t=2, a 4-bit input (``score_quantizer``, 15 edges from 16 to 128), float
 TDSCAN math (no inner quantize_step: the scores are multiples of 1/128, as the registers), the power-of-2 ring
 weights below, and the threshold of register 1037 (50 kHz on the simulated medium NSB). Override any keyword for
