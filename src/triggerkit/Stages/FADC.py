@@ -131,6 +131,6 @@ class FADC(tf.keras.layers.Layer):
     
 def FADCList():
     """For each patch, the pixel triplets of its patch7 cluster, the patch's own triplet first
-    (only that one is used by the FADC). Built from camera_config.cfg, see triggerkit.camera.sst1m."""
+    (only that one is used by the FADC). Built from sst1mpipe's DigiCam (patch_matrix, cluster_7_matrix), see triggerkit.camera.sst1m."""
     triplets = sst1m.patch_triplets()
     return [[triplets[patch].tolist() for patch in cluster] for cluster in sst1m.patch7_clusters()]

@@ -4,7 +4,7 @@ The tables of the camera come from sst1mpipe (``sst1mpipe.instrument.camera.Digi
 the pixels of each patch (``patch_matrix``) and the patch7 cluster of each patch (``cluster_7_matrix``). This module gives them in the form the trigger stages of
 triggerkit (TensorFlow) use, and adds what sst1mpipe does not have:
 
-* pixel_positions():   (1296, 2) pixel positions, CSV units (cm, camera rotated by 90 deg), read from sst1mpipe's camera_config.cfg
+* pixel_positions():   (1296, 2) pixel positions, CSV units (cm, camera rotated by 90 deg)  (sst1mpipe ``DigiCam.geometry``)
 * patch_of_pixel():    (1296,) patch of each pixel                    (sst1mpipe ``patch_matrix``)
 * patch_triplets():    (432, 3) pixels of each patch, increasing id     (sst1mpipe ``patch_matrix``)
 * patch7_clusters():   patches of the patch7 cluster of each patch, itself first (sst1mpipe ``cluster_7_matrix``)
@@ -28,9 +28,6 @@ N_PATCHES = 432
 # plus the patches of the neighbouring boards it needs for its patch7 clusters.
 BOARDS = ("B1X", "B2X", "B3X")
 
-# Columns of camera_config.cfg (see its header).
-_PIXEL_SW_ID, _X_PIXEL, _Y_PIXEL = 8, 9, 10
-
 SCORE_UNIT = 128             # TDSCAN register units per score unit: the FPGA threshold register is score * 128 (the deployed weights are multiples of 1/128)
 
 
@@ -52,23 +49,14 @@ def tdscan_emulator():
     return TriggerTDSCANEmulator(SUBARRAY_DESCRIPTION)
 
 
-@lru_cache(maxsize=None)
-def _camera_config():
-    """sst1mpipe's camera_config.cfg, rows sorted by pixel_sw_id."""
-    from sst1mpipe.resources import CAMERA_CONFIG_FILE
-    with CAMERA_CONFIG_FILE.open() as f:
-        rows = np.array([line.split() for line in f if line.strip() and not line.startswith("#")], dtype=float)
-    rows = rows[np.argsort(rows[:, _PIXEL_SW_ID])]
-    if not np.array_equal(rows[:, _PIXEL_SW_ID], np.arange(N_PIXELS)):
-        raise ValueError("camera_config.cfg must list each of the 1296 pixels once")
-    return rows
-
-
 def pixel_positions():
-    """(1296, 2) pixel positions. camera_config.cfg gives (x, y) in mm; the
-    historical CSVs (and every geometry built from them) use (-y, -x) in cm."""
-    rows = _camera_config()
-    return np.round(np.c_[-rows[:, _Y_PIXEL], -rows[:, _X_PIXEL]] / 10, 3)  # CSV precision: 0.01 mm
+    """(1296, 2) pixel positions, in pixel id order: the geometry of sst1mpipe's ``DigiCam`` (``DigiCam.geometry``, the (x, y) of camera_config.cfg in mm, ctapipe
+    ``EngineeringCameraFrame``) given as the historical CSVs (and every geometry built from them) had them: (-y, -x) in cm."""
+    import astropy.units as u
+    geometry = digicam().geometry
+    if not np.array_equal(np.asarray(geometry.pix_id), np.arange(N_PIXELS)):
+        raise ValueError("sst1mpipe's DigiCam.geometry must list the 1296 pixels in pixel id order")
+    return np.round(np.c_[-geometry.pix_y.to_value(u.mm), -geometry.pix_x.to_value(u.mm)] / 10, 3)  # CSV precision: 0.01 mm
 
 
 @lru_cache(maxsize=None)

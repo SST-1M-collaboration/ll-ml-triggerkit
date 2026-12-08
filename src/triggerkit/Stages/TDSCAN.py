@@ -1316,6 +1316,6 @@ def getTDSCANNeighbors(eps_xy, camera_name, n_pixels):
         # raise ValueError("eps_xy must be >= 1 for TDSCAN neighbors.")
         return [[i] for i in range(n_pixels)]  # each pixel is its own neighbor
     if camera_name == "DigiCam" or camera_name == "DigiCam_R0Alpha":
-        # Built from camera_config.cfg, see triggerkit.camera.sst1m.
+        # Built from sst1mpipe's DigiCam (patch positions), see triggerkit.camera.sst1m.
         return sst1m.tdscan_neighbors(eps_xy).tolist()
     raise ValueError(f"Unsupported camera {camera_name}: only SST-1M (DigiCam) is supported")

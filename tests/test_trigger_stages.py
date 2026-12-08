@@ -41,12 +41,24 @@ def test_the_camera_tables_are_sst1mpipe_s():
         assert from_tf == set(neighbours.indices[neighbours.indptr[p]:neighbours.indptr[p + 1]].tolist()) == set(clusters[p][1:]), p
 
 
+def camera_config_rows():
+    """The rows of sst1mpipe's camera_config.cfg, read here independently of sst1mpipe's parser, sorted by pixel_sw_id (column 8)."""
+    from sst1mpipe.resources import CAMERA_CONFIG_FILE
+    with CAMERA_CONFIG_FILE.open() as f:
+        rows = np.array([line.split() for line in f if line.strip() and not line.startswith("#")], dtype=float)
+    rows = rows[np.argsort(rows[:, 8])]
+    assert np.array_equal(rows[:, 8], np.arange(sst1m.N_PIXELS))
+    return rows
+
+
 def test_the_patch_order_matches_camera_config_cfg():
-    """No real file needed: the patch of each pixel and the patch7 clusters (sst1mpipe's matrices, via triggerkit) are columns 11 and 16-22 of camera_config.cfg, and
-    sst1mpipe's order of the recorded trigger_input_traces (``PATCH_SORT_IDS["input"]``) is the rule triggerkit used before sst1mpipe: per sector (column 3, in the
-    sector order of each telescope), 4 patches per module (column 14, modules by increasing id), the patch in its module (column 13)."""
+    """No real file needed: the pixel positions (sst1mpipe's geometry, via triggerkit), the patch of each pixel and the patch7 clusters (sst1mpipe's matrices) are
+    columns 9-10, 11 and 16-22 of camera_config.cfg, and sst1mpipe's order of the recorded trigger_input_traces (``PATCH_SORT_IDS["input"]``) is the rule triggerkit
+    used before sst1mpipe: per sector (column 3, in the sector order of each telescope), 4 patches per module (column 14, modules by increasing id), the patch in its
+    module (column 13)."""
     from sst1mpipe.constants import PATCH_SORT_IDS, TRIGGER_SECTOR_ORDER
-    rows = sst1m._camera_config()
+    rows = camera_config_rows()
+    assert np.array_equal(sst1m.pixel_positions(), np.round(np.c_[-rows[:, 10], -rows[:, 9]] / 10, 3))          # (-y, -x) in cm, as the historical CSVs
     assert np.array_equal(sst1m.patch_of_pixel(), rows[:, 11].astype(int))
     first = {}
     for row in rows:
@@ -59,6 +71,32 @@ def test_the_patch_order_matches_camera_config_cfg():
     for tel_id, sector_order in TRIGGER_SECTOR_ORDER.items():
         position = np.array([144 * sector_order.index(int(first[p][3])) + 4 * module_rank[int(first[p][14])] + int(first[p][13]) for p in range(sst1m.N_PATCHES)])
         assert np.array_equal(PATCH_SORT_IDS["input"][tel_id], position), tel_id
+
+
+def test_sst1mpipe_fadc_is_the_tensorflow_layer():
+    """The TensorFlow ``FADC`` layer (the FADC of the chains, trained on) gives sst1mpipe's FADC (``TriggerEmulator._compute_trigger_traces``, the FADC of every
+    conversion) on the same raw pixels and float pedestals: both clips (4095 per pixel, 0..255 per triplet) and pixels below their pedestal, which stay negative in
+    the sum. The pedestals are positive: the layer truncates them toward zero, sst1mpipe takes their floor (the same for a positive value)."""
+    tf = pytest.importorskip("tensorflow")
+    import astropy.units as u
+    from ctapipe.instrument import CameraGeometry
+    from sst1mpipe.trigger import TriggerEmulator
+    from triggerkit.Stages.FADC import FADC, FADCList
+
+    rng = np.random.default_rng(0)
+    waveform = rng.integers(0, 4096 + 600, size=(3, sst1m.N_PIXELS, 30)).astype(np.float32)            # above 4095 + pedestal: the clip at 4095 is reached
+    waveform[:, :, :10] = rng.integers(400, 460, size=(3, sst1m.N_PIXELS, 10))                              # a noise-like baseline: sums that need the clip at 0
+    pedestal = rng.uniform(400.0, 460.0, size=(3, sst1m.N_PIXELS)).astype(np.float32)
+    first = sst1m.patch_triplets()[0]
+    waveform[0, first, 0] = pedestal[0, first].astype(int) + np.array([30, -20, 5])                         # +30 -20 +5 = 15, not 35: no clip before the sum
+    x, y = sst1m.pixel_positions().T
+    geometry = CameraGeometry(name="DigiCam", pix_id=np.arange(sst1m.N_PIXELS), pix_x=x * u.cm, pix_y=y * u.cm, pix_area=np.full(sst1m.N_PIXELS, 5.0) * u.cm ** 2,
+                              pix_type="hexagonal")
+    layer = FADC(geometry, FADCList())
+    from_tf = np.asarray(layer([tf.constant(waveform), tf.constant(pedestal)]))
+    from_sst1mpipe = np.stack([TriggerEmulator._compute_trigger_traces(w, p) for w, p in zip(waveform, pedestal)])
+    assert np.array_equal(from_tf, from_sst1mpipe)
+    assert from_sst1mpipe[0, 0, 0] == 15 and (from_sst1mpipe == 0).any() and (from_sst1mpipe == 255).any()
 
 
 def test_beta_is_the_sum_over_each_cluster_and_is_not_clipped():

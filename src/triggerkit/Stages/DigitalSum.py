@@ -126,7 +126,7 @@ class DigitalSum(tf.keras.layers.Layer):
 def DigitalSumChannelList(camera_name="DigiCam"):
     if camera_name == "DigiCam" or camera_name == "DigiCam_R0Alpha":
         # The patches of the patch7 cluster of each patch, the patch itself first
-        # (camera_config.cfg, see triggerkit.camera.sst1m).
+        # (sst1mpipe's DigiCam.cluster_7_matrix, see triggerkit.camera.sst1m).
         return sst1m.patch7_clusters()
     else:
         raise ValueError(f"DigitalSumChannelList: camera_name {camera_name} not recognized")

@@ -45,7 +45,7 @@ class Camera:
 
 
 def trigger_groups(n_pixels):
-    """TDSCAN / patch7 groups of the SST-1M camera, from triggerkit's own camera tables (``triggerkit.camera.sst1m``, the official camera_config.cfg):
+    """TDSCAN / patch7 groups of the SST-1M camera, from triggerkit's own camera tables (``triggerkit.camera.sst1m``, from sst1mpipe's ``DigiCam``):
     one group per patch in patch_sw_id order, ``[own triplet, the triplets of its neighbours...]``, a triplet being the tuple of its 3 pixel ids.
     ``[]`` for any other camera layout (the trigger part of the viewer is then off)."""
     if n_pixels != sst1m.N_PIXELS:

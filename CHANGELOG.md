@@ -21,7 +21,7 @@ sst1mpipe becomes a core dependency: it reads the real files, and its camera mat
 - From `triggerkit.tools.convert_real`: `SECTOR_ORDER`, `PATCHES_PER_SECTOR`, `BASELINE_SAMPLE` and `readout_positions` (sst1mpipe now gives the patch order of each telescope). `recorded_traces` and `emulated_traces` moved to `triggerkit.realdata.source` and take the R0 container of an event.
 - From `triggerkit.realdata.reader`: `FILE_RE`. `triggerkit.realdata.source.file_name_info` reads the file names with sst1mpipe.
 - From `triggerkit.viewer.core`: `r0alpha`, `tdscan_score`, `patch7_sums`, `EDGES` and `RING_WEIGHTS`. The viewer computes the same values with sst1mpipe.
-- `camera_config.cfg` is no longer shipped. `triggerkit.camera.sst1m` reads sst1mpipe's copy and takes the patches and patch7 clusters from `DigiCam.patch_matrix` / `cluster_7_matrix`. The tables are unchanged: a test checks them against the cfg columns.
+- `camera_config.cfg` is no longer shipped, and triggerkit no longer parses one. `triggerkit.camera.sst1m` takes the pixel positions from `DigiCam.geometry` and the patches and patch7 clusters from `DigiCam.patch_matrix` / `cluster_7_matrix`. The tables are unchanged: a test checks them against the cfg columns.
 - The `real` extra: the real files need nothing extra any more.
 
 ### Changed (breaking)
@@ -34,7 +34,7 @@ sst1mpipe becomes a core dependency: it reads the real files, and its camera mat
 ### Added
 - `triggerkit.realdata.source` is the one place that reads the real files. A file is opened with `protozfits.File`, which keeps the reading by position that the merge needs. Each event is decoded by sst1mpipe's `fill_r0_event`, the decoder of `SST1MEventSource`.
 - Tests:
-  - `tests/test_trigger_stages.py` checks the deployed TDSCAN defaults, `beta` and `gamma` against their definition, and the TensorFlow `TDSCAN` layer against sst1mpipe's emulator. Its offline patch-order test checks the patch of each pixel, the patch7 clusters and the order of the recorded traces of tel 21 and 22 against `camera_config.cfg`.
+  - `tests/test_trigger_stages.py` checks the deployed TDSCAN defaults, `beta` and `gamma` against their definition, and the TensorFlow `FADC` and `TDSCAN` layers against sst1mpipe's FADC and emulator. Its offline patch-order test checks the patch of each pixel, the patch7 clusters and the order of the recorded traces of tel 21 and 22 against `camera_config.cfg`.
   - `tests/test_sst1mpipe_integration.py` checks the pedestal bit, the NSB model and the segfault below. The segfault script was checked to crash without `import triggerkit`.
 
 ### Fixed
