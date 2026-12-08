@@ -36,7 +36,7 @@ Package layout
 * ``alignment.py``, ``cascade.py``, ``augment.py``: where a chain looks in time, a chain behind another one, and the folds (rotations, shifts) of the statistics.
 * ``Statistics/``: the statistics file (``StatsFile``), its metrics and the reports (``StatPlotter``). See :doc:`statistics` and :doc:`report`.
 * ``FileIO/``: the readers of the HDF5 and simtel files, one process per file.
-* ``camera/``: the SST-1M camera tables, the numpy FADC and stages, the rotations of the camera, the true signal of a simulated event.
+* ``camera/``: the SST-1M camera tables (from sst1mpipe's ``DigiCam``), the rotations of the camera, the true signal of a simulated event. The numpy FADC, patch7 and TDSCAN are sst1mpipe's.
 * ``tools/``: ``triggerkit-convert`` and ``triggerkit-merge`` (:doc:`conversion`, :doc:`merge`).
 * ``realdata/``: ``triggerkit-night-report`` (:doc:`night_report`).
 * ``viewer/``: ``triggerkit-viewer`` (:doc:`viewer`).

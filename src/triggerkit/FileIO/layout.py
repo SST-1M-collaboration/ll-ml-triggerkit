@@ -39,7 +39,7 @@ def waveform_tables(h5):
 
 
 def is_pedestal(event_type):
-    """True for the event type of a pedestal event (bit ``PEDESTAL_BIT``), for an int or an array. An empty field of a real file is read as -1 (``convert_real._int``): it is NOT a pedestal event
+    """True for the event type of a pedestal event (bit ``PEDESTAL_BIT``), for an int or an array. An empty field of a real file is read as -1 (``realdata.source.event_type``): it is NOT a pedestal event
     (``-1 & 8`` is 8)."""
     import numpy as np
 

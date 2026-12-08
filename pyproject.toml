@@ -28,7 +28,8 @@ keras = "~3.12.0"
 # ~0.32.0: the version sst1mpipe 0.32 is built on (ctapipe 0.33 also reorganised its containers, the simulation converter has not been ported).
 ctapipe = "~0.32.0"
 # The SST-1M analysis chain: it reads the real files (SST1MEventSource.fill_r0_event: pixel and patch order, swapped modules), and its camera matrices and trigger
-# emulator are the numpy FADC, patch7 and TDSCAN of this package (the TensorFlow stages are triggerkit's own). Not on PyPI: a git tag. It brings protozfits.
+# emulator are the numpy FADC, patch7 and TDSCAN of this package (the TensorFlow stages are triggerkit's own). Not on PyPI: a git tag. It brings protozfits, which triggerkit
+# also imports (triggerkit/__init__.py, realdata/source.py) but does not declare: it is sst1mpipe's reader, its version is the one sst1mpipe asks for.
 sst1mpipe = { git = "https://github.com/SST-1M-collaboration/sst1mpipe.git", tag = "v0.32.0a2" }
 # Hexagonal mapping of the camera (HexagdlyMapper): the one source of truth, also used by CTLearn.
 # On PyPI (python >= 3.12). 0.14.10 is the minimum accepted; the lock file holds 0.14.13 (ctlearn 0.11 needs >= 0.14.12).

@@ -37,7 +37,7 @@ score is recomputed.
        assert view["score"][row] == numpy_score(wf, folds[fold_name], int(view["particle"][row]))
 
 ``folds`` is the dict ``{fold.name: fold}`` of the folds rebuilt from the same specs with ``make_rotation_folds``. For a CNN the score is read by a sub-model of
-the ``.keras`` file that stops at the score the threshold sees; for a cascade, the gate is the same numpy TDSCAN (any patch above the threshold at some
+the ``.keras`` file that stops at the score the threshold sees; for a cascade, the gate is the same TDSCAN (sst1mpipe's emulator now; any patch above the threshold at some
 sample), the trigger sample is the first sample where the camera-wide maximum is above it, and the CNN is given ``t_trig - 6`` for 16 samples.
 
 What was compared
@@ -74,7 +74,7 @@ What was not checked
 --------------------
 
 * Only ``--quick`` runs were recomputed event by event.
-* The recomputation uses the numpy TDSCAN and patch7, which were validated earlier against the TensorFlow chain and against the FPGA decisions on real data; a
+* The recomputation used the former numpy TDSCAN and patch7 of triggerkit (sst1mpipe's now), which were validated earlier against the TensorFlow chain and against the FPGA decisions on real data; a
   mistake common to both would not show.
 * The scaled denominator assumes that the first events of each type are representative of all of them.
 * The cascade was checked on the reference fold only, with a CNN that takes 16 samples, and not with the 200 kHz NSB.

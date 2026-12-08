@@ -156,7 +156,9 @@ def test_the_simulated_r0alpha_is_kept_unshifted_and_equals_what_the_converter_w
         window = a.root.r0alpha.event.telescope.tel_001.read()["waveform"].shape[2]
         alpha = b.root.r0alpha.event.telescope.tel_001.read()
     assert np.array_equal(kept["event_id"], info["event_id"]) and kept["waveform"].dtype == np.uint8
-    assert kept["waveform"].shape[2] == alpha["waveform"].shape[2] != window                       # the simulation's own samples (82), not the 50 of the real noise
+    assert kept["waveform"].shape[2] == alpha["waveform"].shape[2]                                  # the simulation's own samples (82 for the production), not those of the real noise ...
+    if alpha["waveform"].shape[2] != window:                                                        # ... which only shows when the two differ (a simulation of 50 samples has the 50 of the noise)
+        assert kept["waveform"].shape[2] != window
     for k in range(6):
         row = int(np.flatnonzero(alpha["event_id"] == info["sim_event_id"][k])[0])
         assert np.array_equal(kept["waveform"][k], alpha["waveform"][row])

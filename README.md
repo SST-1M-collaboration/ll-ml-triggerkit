@@ -83,7 +83,7 @@ driven offscreen with PyQt5 under the system Python 3.10; it was not run yet in 
 * **Overview tab**: the file at a glance (energy and core distance of the triggered events against all simulated showers, efficiency, p.e., core map).
 * **Export**: PNG of the camera tab, mp4 of the camera view, cinematic 3D mp4 (needs `ffmpeg`).
 
-The offline R0alpha / patch7 / TDSCAN use the deployed chain (the FADC and the stages of `triggerkit.camera`, the deployed power-of-2 ring weights): the TDSCAN score equals the
+The offline R0alpha / patch7 / TDSCAN use the deployed chain (sst1mpipe's FADC, `DigiCam.cluster_7_matrix` and `TriggerTDSCANEmulator`, the deployed power-of-2 ring weights): the TDSCAN score equals the
 TensorFlow chain's and reproduces the FPGA decisions on recorded real traces. The true signal is a statistical equivalent of a noise-free sim_telarray run, checked on bright showers
 only. The sim_telarray configuration files named in a file (pulse shape, single-p.e. spectrum) are looked for in `src/triggerkit/camera/data/` and then in the folders of the
 environment variable `TRIGGERKIT_SIMTEL_CONFIG_DIRS` (separated like `PATH`). The sample simtel files are not part of the package. `triggerkit.viewer.core` has no Qt in it and can

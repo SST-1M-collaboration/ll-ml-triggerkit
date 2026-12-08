@@ -88,6 +88,35 @@ def test_an_odd_event_of_a_real_file_is_read_without_its_odd_fields():
 
 
 @pytest.mark.skipif(not FITS, reason="TRIGGERKIT_TEST_FITS is not set (a real SST1M2_*.fits.fz file)")
+def test_the_emulated_decisions_are_the_fpga_decisions_of_a_real_file():
+    """patch7 (sst1mpipe's cluster sums, lag 0) and the TDSCAN (sst1mpipe's emulator, the FPGA output at t is the score at t - ``reader.LAG``) on the recorded traces:
+    one threshold per algorithm separates every fired patch x sample from every quiet one (the FPGA fires on a strict ``>``; the threshold itself is not in the file).
+    Holds for a file whose thresholds were not changed while it was recorded."""
+    from triggerkit.realdata.reader import LAG
+    from triggerkit.tools.stages_table import beta, gamma
+    lowest_fired, highest_quiet, n_fired = {}, {}, {"p7": 0, "td": 0}
+    with source.open_file(FITS) as f:
+        for i, camera_event in enumerate(f.Events):
+            if i == 2000:
+                break
+            r0 = source.to_r0(camera_event)
+            if r0.trigger_input_traces is None:
+                continue
+            alpha = source.recorded_traces(r0)
+            for tag, output, score, lag in (("p7", r0.trigger_output_patch7, beta(alpha), 0), ("td", r0.trigger_output_muon, gamma(alpha), LAG)):
+                if output is None:
+                    continue
+                score, output = score[:, :score.shape[1] - lag], output[:, lag:]
+                if output.any():
+                    lowest_fired[tag] = min(lowest_fired.get(tag, np.inf), score[output].min())
+                    n_fired[tag] += int(output.sum())
+                highest_quiet[tag] = max(highest_quiet.get(tag, -np.inf), score[~output].max())
+    assert lowest_fired, "no FPGA trigger output fired in the first 2000 events"
+    for tag, low in lowest_fired.items():
+        assert highest_quiet[tag] < low, (tag, highest_quiet[tag], low, n_fired[tag])
+
+
+@pytest.mark.skipif(not FITS, reason="TRIGGERKIT_TEST_FITS is not set (a real SST1M2_*.fits.fz file)")
 def test_conversion_of_a_real_file(tmp_path):
     """The emulated traces equal the recorded ones at sample 6 (BASELINE_SAMPLE), for almost every patch of the first events (not all: measured on the first 50
     events, every patch of 2026-09-22 file 0296, 98.4 % of those of 2026-09-23 file 0000)."""

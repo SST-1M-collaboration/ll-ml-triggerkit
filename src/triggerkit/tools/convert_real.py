@@ -70,8 +70,9 @@ def raw_pixels(waveform, baseline, pixel_flags=None):
     """``(waveform, pedestal)`` of one event as ``r0`` stores them: the raw pixels ``(1296, T)`` and the pedestal ``(1296,)`` float32 the FADC subtracts.
 
     ``baseline`` (1296,) is the recorded baseline already divided by 16 (``r0.pedestal``); the pedestal is its floor, as in the sst1mpipe emulator. A pixel the camera flagged without data (``pixel_flags`` 0) is replaced by its own pedestal, so that it contributes 0 after the subtraction: the only change to the raw ADC.
-    The baseline of such a pixel can be negative (-3.4 was seen): its pedestal is then raised to 0 and the pixel written as 0, still a contribution of 0, because a negative value cannot be
-    stored as the ``uint16`` of the ``r0`` table (it wrapped to 65532 and the FADC of the stored raw gave 255 for the patch)."""
+    The baseline of such a pixel can be negative in the camera event (-3.4 was seen); sst1mpipe's ``fill_r0_event`` already raises ``r0.pedestal`` to 0, so ``baseline`` read
+    through :mod:`triggerkit.realdata.source` is never negative. The clip to 0 below stays for a baseline given otherwise: a negative value cannot be stored as the ``uint16`` of
+    the ``r0`` table (it wrapped to 65532 and the FADC of the stored raw gave 255 for the patch)."""
     waveform = np.asarray(waveform)
     pedestal = np.floor(np.asarray(baseline, dtype=np.float32))
     if pixel_flags is not None:

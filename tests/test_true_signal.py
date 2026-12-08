@@ -71,7 +71,7 @@ def test_the_converter_writes_the_true_signal_on_request(tmp_path):
         table = h5.root.simulation.event.telescope.true_signal.tel_001.read()
         r0 = h5.root.r0alpha.event.telescope.tel_001.read()
     n_samples = r0["waveform"].shape[2]
-    assert len(table) == 6 and np.array_equal(table["event_id"], r0["event_id"])
+    assert 0 < len(table) == len(r0) <= 6 and np.array_equal(table["event_id"], r0["event_id"])       # max_events counts the array events: a telescope can be in fewer
     assert "true_signal" not in table.dtype.names and "true_signal_adc" not in table.dtype.names              # the float and the old integer columns are gone
     assert table["true_signal_r0"].dtype == np.int16 and table["true_signal_r0"].shape[1:] == (sst1m.N_PIXELS, n_samples)
     assert table["true_signal_r0_alpha"].dtype == np.int16 and table["true_signal_r0_alpha"].shape[1:] == (sst1m.N_PATCHES, n_samples)
@@ -130,9 +130,11 @@ def test_the_waveform_option_writes_r0alpha_r0_or_both_and_the_fadc_of_r0_is_r0a
     assert not leftovers                                                                        # the streamed side files are gone
     # and the loader gives the same alpha from the raw table alone
     from triggerkit.FileIO.FileOpenerCTAOHDF5 import FileOpenerCTAOHDF5
-    with FileOpenerCTAOHDF5(out["r0"], native_waveform=True) as opener:
-        loaded = [event[1][0] for event in opener]
-    assert len(loaded) == 5 and all(np.array_equal(a, b) for a, b in zip(loaded, alpha["waveform"]))
+    with FileOpenerCTAOHDF5(out["r0"], native_waveform=True) as opener:                         # keyed by (event id, telescope): an event of a file with several telescopes holds one waveform per telescope
+        loaded = {(int(stat["event_id"]), int(tel)): wf for event in opener for tel, wf, stat in zip(event[0], event[1], event[8])}
+    mine = {key: wf for key, wf in loaded.items() if key[1] == 1}
+    assert sorted(mine) == [(int(e), 1) for e in alpha["event_id"]]
+    assert all(np.array_equal(mine[(int(e), 1)], wf) for e, wf in zip(alpha["event_id"], alpha["waveform"]))
 
 
 @pytest.mark.skipif(not SIMTEL, reason="TRIGGERKIT_TEST_SIMTEL is not set (a simtel file)")

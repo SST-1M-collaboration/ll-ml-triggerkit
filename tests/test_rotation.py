@@ -296,7 +296,13 @@ def test_convert_writes_every_event_in_every_orientation(tmp_path):
     from triggerkit.tools.convert_simtel import convert
 
     out = str(tmp_path / "c.hdf5")
-    assert convert(SIMTEL, out, max_events=6, progress_every=0, true_signal=True, waveform="both", rotations=(0, 120, 240)) == 18
+    try:
+        written = convert(SIMTEL, out, max_events=6, progress_every=0, true_signal=True, waveform="both", rotations=(0, 120, 240))
+    except ValueError as error:
+        if "ONE telescope" not in str(error):
+            raise
+        pytest.skip(f"TRIGGERKIT_TEST_SIMTEL has several telescopes, the rotations need one (refused as they should be): {error}")
+    assert written == 18
     with tables.open_file(out) as h5:
         alpha, raw, shower = (h5.get_node(p)[:] for p in ("/r0alpha/event/telescope/tel_001", "/r0/event/telescope/tel_001", "/simulation/event/subarray/shower"))
         signal = h5.get_node("/simulation/event/telescope/true_signal/tel_001")[:]

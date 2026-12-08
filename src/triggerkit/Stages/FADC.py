@@ -77,7 +77,7 @@ class FADC(tf.keras.layers.Layer):
             b = b[:, :, tf.newaxis, tf.newaxis]
 
         # Integer baseline subtract + upper clip only: the FADC gateware
-        # clipper is min(x, CLIP_LEVEL) on SIGNED values, so pixels below
+        # clipper is min(x, 4095) on SIGNED values, so pixels below
         # baseline stay negative in the triplet sum; the only clip to 0 is on
         # the triplet sum below.
         wf_sub = wf_i - b
