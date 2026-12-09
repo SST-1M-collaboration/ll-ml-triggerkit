@@ -7,7 +7,7 @@ For each pixel it computes ``(Si - Psi) + (Di - Pdi)``:
 * ``Si`` the simulated r0 and ``Psi`` its pedestal (0 for a modelled signal);
 * ``Di`` the real r0 (the NSB) and ``Pdi`` the real baseline, which the FADC subtracts.
 
-It is done on the pixels, before the FADC, because the FADC is not linear (it clips each triplet sum at 0 and 255). Nothing is rescaled. The real
+It is done on the pixels, before the FADC, because the FADC is not linear (it clips each triplet sum at 0 and 255). The signal is scaled by the voltage drop of each pixel (`The voltage drop`_), nothing else is rescaled. The real
 events are the pedestal events of the real file (random triggers: unbiased NSB).
 
 Recipe: pure gammas (no NSB) on real noise, with a seed
@@ -18,7 +18,7 @@ and a fixed seed for the pairing:
 
 .. code-block:: bash
 
-   triggerkit-merge --signal r0 \
+   triggerkit-merge --simulated-charge-drop 0.970 --signal r0 \
        --simtel gammas/*.simtel.gz \
        --real real/*.fits.fz \
        --output-hdf5-file gammas_on_real.hdf5 \
@@ -99,7 +99,7 @@ a run at that size. **For a large production, convert the pedestals once** (abou
    for f in real/*.fits.fz; do
        triggerkit-convert --to-process-file $f --output-hdf5-file ped/$(basename $f .fits.fz).hdf5 --waveform r0 --no-emulated --pedestal-only
    done
-   triggerkit-merge --signal r0 --keep-simulated-alpha --seed 1234 --simtel gammas/*.simtel.gz --real ped/*.hdf5 --output-hdf5-file gammas_on_real.hdf5 --max-events 197000
+   triggerkit-merge --simulated-charge-drop 0.970 --signal r0 --keep-simulated-alpha --seed 1234 --simtel gammas/*.simtel.gz --real ped/*.hdf5 --output-hdf5-file gammas_on_real.hdf5 --max-events 197000
 
 The merged file never holds the raw ``r0`` nor the emulated traces: it has ``r0alpha`` and, with ``--stages`` (add it to the command above), ``r0_stages`` (``alpha``, ``beta``, ``gamma``). With or without ``--seed`` the command is the same; only the pairing changes. The merge reads the simtel files itself, so the noise-free gammas are not converted first.
 
@@ -112,7 +112,7 @@ The simplest command (ordinary simtel files; each gamma is put at sample 25, the
 
 .. code-block:: bash
 
-   triggerkit-merge --simtel gamma_200000.simtel.gz --real SST1M2_20261026_0012.fits.fz --output-hdf5-file gamma_on_real.hdf5
+   triggerkit-merge --simulated-charge-drop 0.950 --simtel gamma_200000.simtel.gz --real SST1M2_20261026_0012.fits.fz --output-hdf5-file gamma_on_real.hdf5
 
 In the ``np.stack`` layout (``--stack-stages``: the table ``r0`` holds ``np.stack([alpha, beta, gamma])``, ``(n, 3, 432, 50)`` ``int16``, channel 0 the alpha), the noise being in both
 cases the pedestal events of the real acquisition file, one per merged event:
@@ -121,11 +121,11 @@ cases the pedestal events of the real acquisition file, one per merged event:
 
    # 1. ordinary simtel.gz productions (with their own NSB and noise): the noise-free signal of each pixel is rebuilt from the photoelectrons
    #    (what `triggerkit-convert --true-signal` stores as true_signal_r0, computed here), then added to the real raw pixels
-   triggerkit-merge --signal true-signal --stack-stages --simtel gamma_200000.simtel.gz gamma_200001.simtel.gz \
+   triggerkit-merge --simulated-charge-drop 0.950 --signal true-signal --stack-stages --simtel gamma_200000.simtel.gz gamma_200001.simtel.gz \
        --real SST1M2_20261026_0012.fits.fz --output-hdf5-file gamma_on_real_stack.hdf5
 
    # 2. simtel.gz simulated WITHOUT NSB or electronic noise: their raw r0 pixels, minus the pedestal stored in the file (0 for a production with FADC_PEDESTAL 0, which then changes nothing), are the signal
-   triggerkit-merge --signal r0 --stack-stages --simtel gamma_nonoise_200000.simtel.gz \
+   triggerkit-merge --simulated-charge-drop 0.970 --signal r0 --stack-stages --simtel gamma_nonoise_200000.simtel.gz \
        --real SST1M2_20261026_0012.fits.fz SST1M2_20261026_0013.fits.fz --output-hdf5-file gamma_nonoise_on_real_stack.hdf5
 
 Without ``--stack-stages`` the same commands write the alpha in ``r0alpha``, the layout the loader reads.
@@ -214,16 +214,118 @@ the other, and so are the pedestal events of the real files, each used once.
 
 .. code-block:: bash
 
-   triggerkit-merge --simtel gamma_200000.simtel.gz --real SST1M2_20261026_00*.fits.fz --output-hdf5-file gamma_on_real.hdf5
-   triggerkit-merge --simtel gamma_a.simtel.gz gamma_b.simtel.gz --real SST1M2_20261026_0012.fits.fz --output-hdf5-file gamma_on_real.hdf5 --max-events 800
+   triggerkit-merge --simulated-charge-drop 0.950 --simtel gamma_200000.simtel.gz --real SST1M2_20261026_00*.fits.fz --output-hdf5-file gamma_on_real.hdf5
+   triggerkit-merge --simulated-charge-drop 0.950 --simtel gamma_a.simtel.gz gamma_b.simtel.gz --real SST1M2_20261026_0012.fits.fz --output-hdf5-file gamma_on_real.hdf5 --max-events 800
 
 A real file of 11 982 events has 871 pedestal events (about 7 %): stop the merge before they run out with ``--max-events``.
+
+The voltage drop
+----------------
+
+``--simulated-charge-drop C`` is required. The night-sky background makes a current in each SiPM; through the bias resistor it lowers the voltage of the pixel, hence its gain and its photon
+detection efficiency: the same shower gives a smaller signal under a bright sky. sim_telarray has no voltage drop (it is put in by tuning the camera for one NSB level), so the signal of each
+pixel is multiplied, before it is added to the real pixel, by
+
+``k = charge drop of the pixel under the real sky / C``
+
+* **The charge drop under the real sky** comes from sst1mpipe (``SiPMVoltageDropModel.charge_drop``), at the variance of the pixel in the pedestal events: the pedestal events of each real file
+  are cut, in file order, in chunks of 100 (the events left at the end join the last chunk), and the variance of a pixel is the square of the mean, over the events of the chunk, of the std of
+  its samples (the definition of sst1mpipe's pedestal statistics). The telescope (21 or 22) is the one of the real file. For telescope 22 the charge drop is about 0.95 at 300 MHz and 0.75 at
+  1.7 GHz.
+* **C** is the charge drop already in the simulated signal, one number for the camera: ``1.0`` for a simulation made with the nominal (dark) parameters; ``0.970`` for the noise-free gammas of the
+  ``gammas_no_noise`` production (tuned "low": TEL2 at 177 MHz); ``0.950`` for ``NSBmed4`` (TEL2 at 300 MHz). These are the values of the model at the level of the tuning
+  (``triggerkit.camera.voltage_drop.charge_drop_at_rate(22, 177)``). It is a temporary correction: the noise-free simulations are to be made again with the nominal parameters (C. Alispach,
+  2026-12-09), and ``C`` is then 1.0.
+* **Out of the model.** The model of a telescope stops at a variance (74.2 ADC² for telescope 21, 339.9 for telescope 22); sst1mpipe extrapolates above it, down to negative charges. A chunk with
+  such a pixel is not used at all (a warning gives the number of chunks and events left out). A pixel the camera flagged without data gets no signal, as before.
+* **Limit: a bright sky.** One pixel out of the model refuses its whole chunk, so a bright night can have no usable pedestal event. Measured on real files (2026-12-09): on ordinary nights of
+  telescope 22 (200 to 300 MHz, variance of the camera 38 to 54 ADC²) the noisiest pixel is at 101 to 170 ADC² and every chunk is usable; on ``SST1M2_20261026_0028`` (the TDSCAN acquisition,
+  about 1.6 GHz, 212 ADC²) the same 4 to 6 pixels are at 342 to 475 ADC² in every chunk: 0 usable chunk of 19, the command stops (no usable pedestal event). Telescope 21 has little margin:
+  at 146 MHz its noisiest pixel is already at 48 to 57 ADC² for a limit of 74.2. sst1mpipe's own calibration limits such a pixel to the end of the range; this is not done here.
+* **What is written.** ``merge/event/telescope/tel_001`` has the column ``real_chunk`` and the attributes ``simulated_charge_drop`` and ``chunk_size``; ``merge/pedestal_chunks/tel_001`` has one
+  row per chunk of the real files read: ``real_file``, ``chunk``, ``first_row``, ``last_row``, ``n_events``, ``usable``, ``tel_id``, and ``variance`` and ``charge_drop`` per pixel (1296; NaN for a
+  pixel without a variance or out of the model). ``k`` of an event is the ``charge_drop`` of its chunk (the row with its ``real_file`` and ``real_chunk``) over ``simulated_charge_drop`` (*Using it*, below). With ``--true-signal`` the signal table holds the scaled gamma;
+  ``pe_count`` is not thinned.
+* **Not done.** The optical crosstalk also falls with the voltage (5 to 8 % of signal): it is not corrected. The amplitude is scaled, the photoelectrons are not thinned: the mean charge is right,
+  the fluctuations a little too small. The simulations are tuned for telescope 22: on pedestal events of telescope 21 the factor mixes the two cameras.
+* **Cost.** Each real file is read once more for its chunks when the merge reaches it (with ``--seed``: all the files first; FITS files in the reader processes).
+
+Using it
+~~~~~~~~
+
+1. **Find C for the simulation.** The simtel file names the NSB level its camera was tuned for in the QE file of its history (``qe_SST1M_5477_ave_TEL2_NSB177.0.dat``: telescope 2, 177 MHz;
+   a file made with the nominal parameters has the plain ``qe_SST1M_5477_ave.dat``, and ``C`` is 1.0):
+
+   .. code-block:: python
+
+      import re
+      from eventio import EventIOFile
+      from eventio.simtel.objects import History
+      from triggerkit.camera import voltage_drop
+
+      def tuning(simtel_path):                       # [(telescope, NSB in MHz)] of the QE files named in the history of a simtel file
+          for block in EventIOFile(simtel_path):
+              if isinstance(block, History):
+                  text = b""
+                  for item in block:
+                      try:
+                          parsed = item.parse()
+                      except Exception:              # some history entries of the productions cannot be parsed: skipped
+                          continue
+                      text += b" " + (parsed[1] if isinstance(parsed, tuple) else parsed)
+                  return sorted(set(re.findall(rb"qe_SST1M_\w+?_TEL(\d)_NSB([\d.]+)\.dat", text)))
+
+      tuning("gamma_..._100000.corsika.gz.NSBno.simtel.gz")       # [(b'2', b'177.0')]
+      voltage_drop.charge_drop_at_rate(22, 177)                    # 0.970 (TEL2 of the simulation is telescope 22)
+
+   Nothing checks that ``C`` matches the simulation: a wrong value scales every signal by the same wrong factor.
+
+2. **Check a real file before a long run** (its pedestal events are read once; a FITS file or a converted one):
+
+   .. code-block:: python
+
+      import numpy as np
+      from triggerkit.tools import merge
+
+      info = merge.pedestal_chunks("SST1M2_20260121_0585.fits.fz")
+      info.tel_id, len(info.rows)                                  # 22, 67 pedestal events
+      info.chunks.usable                                           # [True]: one chunk, usable
+      np.nanmedian(info.chunks.variance), np.nanmax(info.chunks.variance)       # 53 and 170 ADC2 (the limit of telescope 22 is 339.9)
+      k = info.chunks.charge_drop / 0.970                          # (n_chunks, 1296): the factor each pixel would get, here 0.85 to 1.03
+
+3. **Read the factor that was applied.** A chunk is numbered inside its real file, so the pair ``(real_file, real_chunk)`` names it (with several real files ``charge_drop[real_chunk]`` alone
+   is wrong):
+
+   .. code-block:: python
+
+      import json, tables
+
+      with tables.open_file("gammas_on_real.hdf5") as h5:
+          events = h5.root.merge.event.telescope.tel_001.read()
+          chunks = h5.root.merge.pedestal_chunks.tel_001.read()
+          settings = json.loads(h5.root.merge.event.telescope.tel_001.attrs.settings)
+      row_of = {(int(c["real_file"]), int(c["chunk"])): i for i, c in enumerate(chunks)}
+      rows = [row_of[int(e["real_file"]), int(e["real_chunk"])] for e in events]
+      k = chunks["charge_drop"][rows] / settings["simulated_charge_drop"]        # (n_events, 1296); NaN: a pixel without data in the whole chunk (it got no signal)
+
+   Without ``--seed``, the table holds the chunks of the real files the merge reached; with ``--seed``, of all of them.
+
+To keep in mind
+~~~~~~~~~~~~~~~
+
+* The simulations are tuned for telescope 22 (TEL2). Real files of telescope 21 are accepted without a warning: the factor then mixes the model of telescope 21 (the real sky) with a
+  signal that has the response of telescope 22.
+* The true energy, ``true_image`` and ``pe_count`` stay those of the simulation: an efficiency against the photoelectrons now includes the loss of signal by the voltage drop.
+* A chunk never spans two real files, and a file with fewer than 200 pedestal events is one chunk.
+* Every event with the pedestal bit counts: a dark run (lid closed, variance about 1.6 ADC²) is accepted as noise; do not give one for a sky.
+* The model gives a charge drop slightly above 1 for a very quiet pixel (1.003 at a variance of 0): such a pixel gets up to 0.3 % more signal.
+* A Python script that calls ``merge.merge(..., seed=...)`` on FITS files must run it under ``if __name__ == "__main__":`` (the reader processes are spawned and import the script again).
 
 Requirements and limits
 -----------------------
 
 Not validated: ``--signal r0`` on a real
-noise-free simulation, and that the gain of the simulated telescope is the one of the camera.
+noise-free simulation, and that, apart from the voltage drop, the gain of the simulated telescope is the one of the camera.
 
 .. seealso::
    :doc:`real_noise`: the same addition made when the batches are read, with no file written.

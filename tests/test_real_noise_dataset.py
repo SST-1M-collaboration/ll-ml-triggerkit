@@ -51,7 +51,7 @@ def rows_of(path):
 
 def test_a_gamma_batch_row_is_the_gamma_merged_with_its_noise(files):
     gamma, _, real = files
-    noise = RealNoise(real, signal="true-signal", seed=11)
+    noise = RealNoise(real, signal="true-signal", seed=11, simulated_charge_drop=1.0)
     got = collect(dataset(gamma, noise, window=Full()).train_val_datasets()[1])             # the validation gammas: the second file
     table, ts, _ = rows_of(gamma[1])
     g = got["label"] == 1
@@ -66,7 +66,7 @@ def test_a_gamma_batch_row_is_the_gamma_merged_with_its_noise(files):
 
 def test_the_nsb_rows_are_the_pedestal_events_of_the_real_files(files):
     gamma, _, real = files
-    noise = RealNoise(real, seed=11)
+    noise = RealNoise(real, seed=11, simulated_charge_drop=1.0)
     got = collect(dataset(gamma, noise, window=Full(), nsb_roll=False).train_val_datasets()[1])       # the default NSB roll turns the pixels of a NSB row
     n = got["label"] == 0
     pool = {int(i): load_pool(path).alpha(r) for path in real for r, i in enumerate(load_pool(path).event_id)}
@@ -78,7 +78,7 @@ def test_the_nsb_rows_are_the_pedestal_events_of_the_real_files(files):
 
 def test_two_passes_give_the_same_events(files):
     gamma, _, real = files
-    noise = RealNoise(real, seed=11)
+    noise = RealNoise(real, seed=11, simulated_charge_drop=1.0)
     first = collect(dataset(gamma, noise, window=Full()).train_val_datasets()[1])
     second = collect(dataset(gamma, noise, window=Full()).train_val_datasets()[1])
     for key in first:
@@ -87,8 +87,8 @@ def test_two_passes_give_the_same_events(files):
 
 def test_another_seed_changes_the_noise_and_nothing_else(files):
     gamma, _, real = files
-    a = collect(dataset(gamma, RealNoise(real, seed=1), window=Full()).train_val_datasets()[1])
-    b = collect(dataset(gamma, RealNoise(real, seed=2), window=Full()).train_val_datasets()[1])
+    a = collect(dataset(gamma, RealNoise(real, seed=1, simulated_charge_drop=1.0), window=Full()).train_val_datasets()[1])
+    b = collect(dataset(gamma, RealNoise(real, seed=2, simulated_charge_drop=1.0), window=Full()).train_val_datasets()[1])
     g = a["label"] == 1
     np.testing.assert_array_equal(a["event_id"][g], b["event_id"][g])
     np.testing.assert_array_equal(a["ts"][g], b["ts"][g])                                    # the signal is the same ...
@@ -97,16 +97,16 @@ def test_another_seed_changes_the_noise_and_nothing_else(files):
 
 def test_the_random_shift_moves_the_peak_and_is_reproducible(files):
     gamma, _, real = files
-    got = collect(dataset(gamma, RealNoise(real, seed=3, max_shift=4), window=Full()).train_val_datasets()[1])
+    got = collect(dataset(gamma, RealNoise(real, seed=3, max_shift=4, simulated_charge_drop=1.0), window=Full()).train_val_datasets()[1])
     peaks = {int(np.argmax(s.sum(axis=0))) for s in got["ts"][got["label"] == 1]}
     assert peaks <= set(range(21, 30)) and len(peaks) > 3
-    again = collect(dataset(gamma, RealNoise(real, seed=3, max_shift=4), window=Full()).train_val_datasets()[1])
+    again = collect(dataset(gamma, RealNoise(real, seed=3, max_shift=4, simulated_charge_drop=1.0), window=Full()).train_val_datasets()[1])
     np.testing.assert_array_equal(got["ts"], again["ts"])
 
 
 def test_the_r0_mode_needs_the_raw_waveform_and_no_true_signal_table(files):
     _, plain, real = files
-    noise = RealNoise(real, signal="r0", seed=11)
+    noise = RealNoise(real, signal="r0", seed=11, simulated_charge_drop=1.0)
     got = collect(dataset(plain, noise, window=Full()).train_val_datasets()[1])
     table, _, raw = rows_of(plain[1])
     g = got["label"] == 1
@@ -120,25 +120,25 @@ def test_the_r0_mode_needs_the_raw_waveform_and_no_true_signal_table(files):
 def test_the_true_signal_mode_refuses_files_without_the_table(files):
     _, plain, real = files
     with pytest.raises(ValueError, match="--true-signal"):
-        dataset(plain, RealNoise(real, signal="true-signal")).train_val_datasets()
+        dataset(plain, RealNoise(real, signal="true-signal", simulated_charge_drop=1.0)).train_val_datasets()
 
 
 def test_the_r0_mode_refuses_gammas_without_a_raw_r0(files):
     gamma, _, real = files                                                                    # converted with r0alpha only
     with pytest.raises(ValueError, match="--waveform r0"):
-        dataset(gamma, RealNoise(real, signal="r0")).train_val_datasets()
+        dataset(gamma, RealNoise(real, signal="r0", simulated_charge_drop=1.0)).train_val_datasets()
 
 
 def test_a_real_file_without_a_raw_r0_is_refused_with_a_hint(files, tmp_path):
     gamma, _, _ = files
     not_real = write_ctapipe_h5(tmp_path / "n.h5", n_events=5, kind="nsb")
     with pytest.raises(KeyError, match="--waveform r0"):
-        collect(dataset(gamma, RealNoise([not_real]), window=Full()).train_val_datasets()[1])
+        collect(dataset(gamma, RealNoise([not_real], simulated_charge_drop=1.0), window=Full()).train_val_datasets()[1])
 
 
 def test_statistics_on_merged_gammas(files, tmp_path):
     gamma, _, real = files
-    noise = RealNoise(real, signal="true-signal", seed=11)
+    noise = RealNoise(real, signal="true-signal", seed=11, simulated_charge_drop=1.0)
     sim = Simulation(gamma=gamma, nsb=noise)
     chain = TriggerChain(gamma, simtel_nsb_path=real, datacube_samples=noise.n_samples)
     assert chain.num_samples == chain.file_num_samples == T
@@ -168,12 +168,12 @@ def test_statistics_on_merged_gammas(files, tmp_path):
 def test_a_window_that_does_not_fit_the_real_samples_is_refused_at_once(files):
     gamma, _, real = files
     with pytest.raises(ValueError, match="does not fit the 50 samples of the real noise"):
-        dataset(gamma, RealNoise(real), window=Fixed(16, 50)).train_val_datasets()                      # the 82-sample window of the simulation files
+        dataset(gamma, RealNoise(real, simulated_charge_drop=1.0), window=Fixed(16, 50)).train_val_datasets()                      # the 82-sample window of the simulation files
 
 
 def test_a_window_inside_the_real_samples_cuts_the_merged_events(files):
     gamma, _, real = files
-    noise = RealNoise(real, seed=11)
+    noise = RealNoise(real, seed=11, simulated_charge_drop=1.0)
     full = collect(dataset(gamma, noise, window=Full(), nsb_roll=False).train_val_datasets()[1])
     cut = collect(dataset(gamma, noise, window=Fixed(10, 30), nsb_roll=False).train_val_datasets()[1])
     assert cut["wf"].shape[1:] == (1, N_PIX, 30) and cut["ts"].shape[1:] == (N_PIX, 30)
@@ -189,14 +189,14 @@ def test_a_window_inside_the_real_samples_cuts_the_merged_events(files):
 def test_the_nsb_roll_with_real_noise_is_flagged(files):
     gamma, _, real = files
     with pytest.warns(UserWarning, match="nsb_roll=False"):
-        dataset(gamma, RealNoise(real), nsb_roll=True).train_val_datasets()
+        dataset(gamma, RealNoise(real, simulated_charge_drop=1.0), nsb_roll=True).train_val_datasets()
 
 
 def test_a_table_without_the_pixel_column_is_refused_at_once(files, tmp_path):
     _, _, real = files
     old = [write_ctapipe_h5(tmp_path / f"old{i}.h5", n_events=24, seed=40 + i, n_samples=82, pulse_samples=(40, 45), true_signal=True, true_signal_r0=False) for i in range(2)]
     with pytest.raises(ValueError, match="true_signal_r0"):
-        dataset(old, RealNoise(real), nsb_roll=False, window=Full()).train_val_datasets()
+        dataset(old, RealNoise(real, simulated_charge_drop=1.0), nsb_roll=False, window=Full()).train_val_datasets()
 
 
 # ------------------------------------------------------------------------------------------------------------------------------ the layout of the tables: r0 is raw, r0alpha the FADC output
@@ -244,7 +244,7 @@ def test_real_noise_at_the_r1_level_gives_both_lists_and_other_levels_are_checke
         item = next(iter(fo))
     assert item[1][0] is item[2][0] and item[2][0].shape == (N_PIX, T)                           # the same alpha at the r0 and the r1 level (it was None: a TypeError the pipeline swallowed)
     with pytest.raises(ValueError, match="r1 table"):                                               # a file without r1 is refused at once at that level, not read as zero events
-        dataset(gamma, RealNoise(real), window=Full(), waveform_level="r1").train_val_datasets()
+        dataset(gamma, RealNoise(real, simulated_charge_drop=1.0), window=Full(), waveform_level="r1").train_val_datasets()
 
 
 def test_the_statistics_path_refuses_an_old_layout_file_too(tmp_path):
@@ -286,6 +286,6 @@ def test_several_telescopes_in_raw_mode_pair_the_right_rows(tmp_path):
 def test_a_target_sample_outside_the_real_window_is_refused_at_once(files):
     gamma, _, real = files
     with pytest.raises(ValueError, match="outside the 50 samples"):
-        dataset(gamma, RealNoise(real, target_sample=60), window=Full()).train_val_datasets()
+        dataset(gamma, RealNoise(real, target_sample=60, simulated_charge_drop=1.0), window=Full()).train_val_datasets()
     with pytest.warns(UserWarning, match="can put the peak outside"):
-        dataset(gamma, RealNoise(real, target_sample=25, max_shift=30), window=Full()).train_val_datasets()
+        dataset(gamma, RealNoise(real, target_sample=25, max_shift=30, simulated_charge_drop=1.0), window=Full()).train_val_datasets()

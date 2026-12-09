@@ -5,7 +5,7 @@ import numpy as np
 from sst1mpipe.trigger import TriggerEmulator
 import pytest
 
-from triggerkit.camera import sst1m
+from triggerkit.camera import sst1m, voltage_drop
 from triggerkit.tools import convert_real, merge
 
 SIMTEL, FITS = os.environ.get("TRIGGERKIT_TEST_SIMTEL"), os.environ.get("TRIGGERKIT_TEST_FITS")
@@ -69,7 +69,7 @@ def test_a_failed_merge_leaves_nothing(tmp_path):
     pytest.importorskip("eventio")
     out = str(tmp_path / "out.hdf5")
     with pytest.raises((OSError, RuntimeError, ValueError)):
-        merge.merge([str(tmp_path / "missing.simtel.gz")], [str(tmp_path / "missing.fits.fz")], out)
+        merge.merge([str(tmp_path / "missing.simtel.gz")], [str(tmp_path / "missing.fits.fz")], out, simulated_charge_drop=1.0)
     assert not os.path.exists(out) and not os.path.exists(out + ".partial")
 
 
@@ -90,7 +90,7 @@ def test_help_names_both_signals_and_every_option(capsys):
 def test_gammas_merged_into_the_pedestal_events_of_a_real_file(tmp_path):
     tables = pytest.importorskip("tables")
     out = str(tmp_path / "merged.hdf5")
-    assert merge.merge([SIMTEL], [FITS], out, max_events=6, progress_every=0, also_noise_alone=True, stages=True, true_signal=True) == 6
+    assert merge.merge([SIMTEL], [FITS], out, max_events=6, progress_every=0, also_noise_alone=True, stages=True, true_signal=True, simulated_charge_drop=1.0) == 6
     with tables.open_file(out) as h5:
         info = h5.root.merge.event.telescope.tel_001.read()
         alpha = h5.root.r0alpha.event.telescope.tel_001.read()["waveform"]
@@ -116,8 +116,8 @@ def test_the_stack_mode_still_merges_simtel_and_real_pedestals(tmp_path):
     """The colleague's ``np.stack`` layout: the table keeps the name ``r0`` (3, 432, T), its channel 0 is the alpha of the same merge written as ``r0alpha``."""
     tables = pytest.importorskip("tables")
     plain, stack = str(tmp_path / "plain.hdf5"), str(tmp_path / "stack.hdf5")
-    assert merge.merge([SIMTEL], [FITS], plain, max_events=5, progress_every=0) == 5
-    assert merge.merge([SIMTEL], [FITS], stack, max_events=5, progress_every=0, stack_stages=True, true_signal=True) == 5
+    assert merge.merge([SIMTEL], [FITS], plain, max_events=5, progress_every=0, simulated_charge_drop=1.0) == 5
+    assert merge.merge([SIMTEL], [FITS], stack, max_events=5, progress_every=0, stack_stages=True, true_signal=True, simulated_charge_drop=1.0) == 5
     with tables.open_file(plain) as a, tables.open_file(stack) as b:
         alpha, stacked = a.root.r0alpha.event.telescope.tel_001.read()["waveform"], b.root.r0.event.telescope.tel_001.read()["waveform"]
         assert "/r0alpha" not in b
@@ -129,14 +129,14 @@ def test_signal_r0_with_true_signal_warns_that_nothing_is_reconstructed(tmp_path
     out = str(tmp_path / "m.hdf5")
     with pytest.warns(UserWarning, match="derived from the r0 of your simulation, NOT reconstructed"):
         with pytest.raises(Exception):                                               # the files do not exist: the warning comes first
-            merge.merge([str(tmp_path / "g.simtel.gz")], [str(tmp_path / "r.fits.fz")], out, signal="r0", true_signal=True)
+            merge.merge([str(tmp_path / "g.simtel.gz")], [str(tmp_path / "r.fits.fz")], out, signal="r0", true_signal=True, simulated_charge_drop=1.0)
     import warnings
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         with pytest.raises(Exception):
-            merge.merge([str(tmp_path / "g.simtel.gz")], [str(tmp_path / "r.fits.fz")], out, signal="true-signal", true_signal=True)      # the model: no such warning
+            merge.merge([str(tmp_path / "g.simtel.gz")], [str(tmp_path / "r.fits.fz")], out, signal="true-signal", true_signal=True, simulated_charge_drop=1.0)      # the model: no such warning
         with pytest.raises(Exception):
-            merge.merge([str(tmp_path / "g.simtel.gz")], [str(tmp_path / "r.fits.fz")], out, signal="r0")                                  # no --true-signal: nothing written to warn about
+            merge.merge([str(tmp_path / "g.simtel.gz")], [str(tmp_path / "r.fits.fz")], out, signal="r0", simulated_charge_drop=1.0)                                  # no --true-signal: nothing written to warn about
     assert not [w for w in caught if "NOT reconstructed" in str(w.message)]
 
 
@@ -148,7 +148,7 @@ def test_the_simulated_r0alpha_is_kept_unshifted_and_equals_what_the_converter_w
     from triggerkit.tools.convert_simtel import convert
 
     merged, converted = str(tmp_path / "merged.hdf5"), str(tmp_path / "converted.hdf5")
-    assert merge.merge([SIMTEL], [FITS], merged, signal="r0", true_signal=True, keep_simulated_alpha=True, max_events=6, progress_every=0) == 6
+    assert merge.merge([SIMTEL], [FITS], merged, signal="r0", true_signal=True, keep_simulated_alpha=True, max_events=6, progress_every=0, simulated_charge_drop=1.0) == 6
     convert(SIMTEL, converted, max_events=400, progress_every=0)
     with tables.open_file(merged) as a, tables.open_file(converted) as b:
         kept = a.root.merge.event.simulated_r0alpha.tel_001.read()
@@ -167,8 +167,8 @@ def test_the_simulated_r0alpha_is_kept_unshifted_and_equals_what_the_converter_w
 def test_the_simulated_alpha_is_not_written_unless_asked_and_says_so_in_the_help():
     from triggerkit.tools.merge import build_parser
     parser = build_parser()
-    assert parser.parse_args(["--simtel", "a", "--real", "b", "--output-hdf5-file", "c"]).keep_simulated_alpha is False
-    assert parser.parse_args(["--simtel", "a", "--real", "b", "--output-hdf5-file", "c", "--keep-simulated-alpha"]).keep_simulated_alpha is True
+    assert parser.parse_args(["--simulated-charge-drop", "1.0", "--simtel", "a", "--real", "b", "--output-hdf5-file", "c"]).keep_simulated_alpha is False
+    assert parser.parse_args(["--simulated-charge-drop", "1.0", "--simtel", "a", "--real", "b", "--output-hdf5-file", "c", "--keep-simulated-alpha"]).keep_simulated_alpha is True
 
 
 # ------------------------------------------------------------------------------------------------------------------------------ --seed: the real pedestal events in a random, reproducible order
@@ -188,7 +188,11 @@ def test_the_random_pedestal_order_uses_every_event_once_before_any_is_used_agai
         def __exit__(self, *exc): return False
 
     monkeypatch.setitem(sys.modules, "protozfits", types.SimpleNamespace(File=FakeFile))
-    monkeypatch.setattr(merge, "pedestal_index", lambda real_files, executor=None: list(pool))
+    def chunks(path):                                                                  # one usable chunk per file, a charge drop of 1
+        n = 6 if path == "0" else 4
+        return merge.PedestalChunks(np.arange(n), 22, voltage_drop.Chunks(np.zeros(n, int), np.full((1, 1296), 9, np.float32), np.ones((1, 1296), np.float32), np.array([True])))
+
+    monkeypatch.setattr(merge, "pedestal_chunks", chunks)
     monkeypatch.setattr(merge, "_noise_dict", lambda event, file_index, row: {"file_index": file_index, "row": row, "event": event})
     stream = merge.random_noise_events(["0", "1"], seed=3, workers=1)
     drawn = [(e["file_index"], e["row"]) for e, _ in zip(stream, range(25))]
@@ -198,19 +202,19 @@ def test_the_random_pedestal_order_uses_every_event_once_before_any_is_used_agai
     assert [(e["file_index"], e["row"]) for e, _ in zip(again, range(25))] == drawn           # the same seed, the same sequence
     other = merge.random_noise_events(["0", "1"], seed=4, workers=1)
     assert [(e["file_index"], e["row"]) for e, _ in zip(other, range(25))] != drawn
-    monkeypatch.setattr(merge, "pedestal_index", lambda real_files, executor=None: [])
-    with pytest.raises(RuntimeError, match="no pedestal event"):
+    monkeypatch.setattr(merge, "pedestal_chunks", lambda path: None)
+    with pytest.raises(RuntimeError, match="no usable pedestal event"):
         next(merge.random_noise_events(["0"], seed=1, workers=1))
 
 
 def test_a_negative_seed_is_refused_and_the_default_is_in_order(tmp_path):
     from triggerkit.tools.merge import build_parser
-    assert build_parser().parse_args(["--simtel", "a", "--real", "b", "--output-hdf5-file", "c"]).seed is None
-    assert build_parser().parse_args(["--simtel", "a", "--real", "b", "--output-hdf5-file", "c", "--seed", "7"]).seed == 7
+    assert build_parser().parse_args(["--simulated-charge-drop", "1.0", "--simtel", "a", "--real", "b", "--output-hdf5-file", "c"]).seed is None
+    assert build_parser().parse_args(["--simulated-charge-drop", "1.0", "--simtel", "a", "--real", "b", "--output-hdf5-file", "c", "--seed", "7"]).seed == 7
     with pytest.raises(ValueError, match="seed must be >= 0"):
-        merge.merge(["g.simtel.gz"], ["r.fits.fz"], str(tmp_path / "o.hdf5"), seed=-1)
+        merge.merge(["g.simtel.gz"], ["r.fits.fz"], str(tmp_path / "o.hdf5"), seed=-1, simulated_charge_drop=1.0)
     with pytest.raises(SystemExit):
-        merge.main(["--simtel", __file__, "--real", __file__, "--output-hdf5-file", str(tmp_path / "o.hdf5"), "--seed", "-2"])
+        merge.main(["--simulated-charge-drop", "1.0", "--simtel", __file__, "--real", __file__, "--output-hdf5-file", str(tmp_path / "o.hdf5"), "--seed", "-2"])
 
 
 @pytest.mark.skipif(not (SIMTEL and FITS), reason="TRIGGERKIT_TEST_SIMTEL and TRIGGERKIT_TEST_FITS are not set (a simtel file and a real file)")
@@ -219,7 +223,7 @@ def test_the_seed_draws_the_noise_at_random_and_reproducibly(tmp_path):
 
     def run(name, **kw):
         out = str(tmp_path / f"{name}.hdf5")
-        assert merge.merge([SIMTEL], [FITS], out, max_events=6, progress_every=0, **kw) == 6
+        assert merge.merge([SIMTEL], [FITS], out, max_events=6, progress_every=0, **kw, simulated_charge_drop=1.0) == 6
         with tables.open_file(out) as h5:
             return h5.root.merge.event.telescope.tel_001.read(), h5.root.r0alpha.event.telescope.tel_001.read()["waveform"]
 
@@ -243,7 +247,7 @@ def test_a_converted_pedestal_file_gives_the_same_merge_as_the_fits_file_in_orde
 
     def run(name, real, **kw):
         out = str(tmp_path / f"{name}.hdf5")
-        assert merge.merge([SIMTEL], [real], out, max_events=5, progress_every=0, **kw) == 5
+        assert merge.merge([SIMTEL], [real], out, max_events=5, progress_every=0, **kw, simulated_charge_drop=1.0) == 5
         with tables.open_file(out) as h5:
             return h5.root.merge.event.telescope.tel_001.read(), h5.root.r0alpha.event.telescope.tel_001.read()["waveform"]
 
@@ -255,13 +259,16 @@ def test_a_converted_pedestal_file_gives_the_same_merge_as_the_fits_file_in_orde
 
 
 @pytest.mark.skipif(not (SIMTEL and FITS), reason="TRIGGERKIT_TEST_SIMTEL and TRIGGERKIT_TEST_FITS are not set (a simtel file and a real file)")
+@pytest.mark.real_voltage_drop                 # the reader processes compute the chunks with the model: the same in both runs
 def test_reading_the_fits_pedestals_ahead_in_several_processes_changes_nothing_but_the_time(tmp_path, monkeypatch):
+    if not merge.pedestal_chunks(FITS).chunks.usable.any():
+        pytest.skip("the real file has no chunk of pedestal events the voltage drop model covers (a bright night): give a darker TRIGGERKIT_TEST_FITS for this test")
     tables = pytest.importorskip("tables")
 
     def run(name, workers):
         monkeypatch.setattr(merge, "READ_WORKERS", workers)
         out = str(tmp_path / f"{name}.hdf5")
-        assert merge.merge([SIMTEL], [FITS], out, max_events=12, progress_every=0, seed=21) == 12
+        assert merge.merge([SIMTEL], [FITS], out, max_events=12, progress_every=0, seed=21, simulated_charge_drop=1.0) == 12
         with tables.open_file(out) as h5:
             return h5.root.merge.event.telescope.tel_001.read(), h5.root.r0alpha.event.telescope.tel_001.read()["waveform"]
 
@@ -273,9 +280,9 @@ def test_reading_the_fits_pedestals_ahead_in_several_processes_changes_nothing_b
 
 def test_looping_the_gammas_with_a_seed_needs_a_limit(tmp_path):
     with pytest.raises(ValueError, match="never ends"):
-        merge.merge(["a.simtel.gz"], ["b.hdf5"], str(tmp_path / "o.hdf5"), seed=1, loop_gammas=True)
+        merge.merge(["a.simtel.gz"], ["b.hdf5"], str(tmp_path / "o.hdf5"), seed=1, loop_gammas=True, simulated_charge_drop=1.0)
     with pytest.raises(SystemExit):
-        merge.main(["--simtel", "a", "--real", "b", "--output-hdf5-file", str(tmp_path / "o.hdf5"), "--seed", "1", "--loop-gammas"])
+        merge.main(["--simulated-charge-drop", "1.0", "--simtel", "a", "--real", "b", "--output-hdf5-file", str(tmp_path / "o.hdf5"), "--seed", "1", "--loop-gammas"])
 
 
 @pytest.mark.skipif(not (SIMTEL and FITS), reason="TRIGGERKIT_TEST_SIMTEL and TRIGGERKIT_TEST_FITS are not set (a simtel file and a real file)")
@@ -289,14 +296,14 @@ def test_the_gammas_start_again_on_new_pedestals_until_the_pedestals_run_out(tmp
     pedestals = str(tmp_path / "ped.hdf5")
     convert_real.convert(FITS, pedestals, max_events=12, progress_every=0, emulated=False, waveform="r0", pedestal_only=True)
     out = str(tmp_path / "m.hdf5")
-    assert merge.merge([SIMTEL], [pedestals], out, signal="true-signal", progress_every=0, loop_gammas=True) == 12
+    assert merge.merge([SIMTEL], [pedestals], out, signal="true-signal", progress_every=0, loop_gammas=True, simulated_charge_drop=1.0) == 12
     with tables.open_file(out) as h5:
         info = h5.get_node("/merge/event/telescope/tel_001")[:]
     first = list(info["sim_event_id"][:5])
     assert list(info["sim_event_id"]) == first + first + first[:2] and len(set(info["real_event_id"])) == 12
     monkeypatch.setattr(merge, "simulated_gammas", lambda *a, **k: itertools.islice(original(*a, **k), 20))
-    with pytest.raises(RuntimeError, match="only 12 pedestal"):                    # a first pass that cannot finish is still the error
-        merge.merge([SIMTEL], [pedestals], str(tmp_path / "e.hdf5"), signal="true-signal", progress_every=0, loop_gammas=True)
+    with pytest.raises(RuntimeError, match="only 12 usable pedestal"):                    # a first pass that cannot finish is still the error
+        merge.merge([SIMTEL], [pedestals], str(tmp_path / "e.hdf5"), signal="true-signal", progress_every=0, loop_gammas=True, simulated_charge_drop=1.0)
 
 
 @pytest.mark.skipif(not (SIMTEL and FITS), reason="TRIGGERKIT_TEST_SIMTEL and TRIGGERKIT_TEST_FITS are not set (a simtel file and a real file)")
@@ -310,7 +317,7 @@ def test_a_gamma_is_written_in_all_its_orientations_or_not_at_all_when_the_pedes
     pedestals = str(tmp_path / "ped.hdf5")
     convert_real.convert(FITS, pedestals, max_events=15, progress_every=0, emulated=False, waveform="r0", pedestal_only=True)
     out = str(tmp_path / "m.hdf5")
-    assert merge.merge([SIMTEL], [pedestals], out, signal="true-signal", progress_every=0, loop_gammas=True, rotations=(0, 120)) == 14
+    assert merge.merge([SIMTEL], [pedestals], out, signal="true-signal", progress_every=0, loop_gammas=True, rotations=(0, 120), simulated_charge_drop=1.0) == 14
     with tables.open_file(out) as h5:
         info = h5.get_node("/merge/event/telescope/tel_001")[:]
     assert list(info["rotation"]) == [0, 120] * 7 and all(info["sim_event_id"][2 * k] == info["sim_event_id"][2 * k + 1] for k in range(7)) and len(set(info["real_event_id"])) == 14

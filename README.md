@@ -180,13 +180,13 @@ triggerkit-convert --to-process-file gamma.simtel.gz --output-hdf5-file gamma_st
 
 Adds the signal of simulated gammas to the pixels of real events and writes a file the loader reads as gammas, to test with real NSB. For each pixel it computes
 `(Si - Psi) + (Di - Pdi)`: Si the simulated r0, Psi its pedestal (0 for a modelled signal), Di the real r0 (the NSB), Pdi the real baseline, which the FADC subtracts. It is done on the pixels,
-before the FADC, because the FADC is not linear (it clips each triplet sum at 0 and 255). Nothing is rescaled. The real events are the pedestal events of the real file (random triggers:
+before the FADC, because the FADC is not linear (it clips each triplet sum at 0 and 255). The signal of each pixel is first multiplied by the voltage drop factor: the charge drop of that pixel under the real sky (sst1mpipe's model, from the variance of the pixel in chunks of 100 pedestal events) over `--simulated-charge-drop`, the charge drop already in the simulation (required: 1.0 for nominal parameters, 0.970 for the noise-free gammas tuned "low", 0.950 for NSBmed4; `docs/merge.rst`). A chunk with a pixel out of the range of the model is not used, so a very bright night (about 1.6 GHz) can have no usable pedestal event. Nothing else is rescaled. The real events are the pedestal events of the real file (random triggers:
 unbiased NSB).
 
 The simplest command (ordinary simtel files; each gamma is put at sample 25, the middle of the 50-sample window, of a real pedestal event):
 
 ```bash
-triggerkit-merge --simtel gamma_200000.simtel.gz --real SST1M2_20261026_0012.fits.fz --output-hdf5-file gamma_on_real.hdf5
+triggerkit-merge --simulated-charge-drop 0.950 --simtel gamma_200000.simtel.gz --real SST1M2_20261026_0012.fits.fz --output-hdf5-file gamma_on_real.hdf5
 ```
 
 | Option | Default | What it does |
@@ -210,7 +210,7 @@ triggerkit-merge --simtel gamma_200000.simtel.gz --real SST1M2_20261026_0012.fit
 **Recipe: pure gammas (no NSB) on real noise, with the simulation's own `r0alpha` kept and a seed**
 
 ```bash
-triggerkit-merge --signal r0 \
+triggerkit-merge --simulated-charge-drop 0.970 --signal r0 \
     --simtel gammas/*.simtel.gz \
     --real real/*.fits.fz \
     --output-hdf5-file gammas_on_real.hdf5 \
@@ -226,7 +226,7 @@ For a large production convert the pedestals once, the random draw is then as fa
 
 ```bash
 for f in real/*.fits.fz; do triggerkit-convert --to-process-file $f --output-hdf5-file ped/$(basename $f .fits.fz).hdf5 --waveform r0 --no-emulated --pedestal-only; done
-triggerkit-merge --signal r0 --keep-simulated-alpha --seed 1234 --simtel gammas/*.simtel.gz --real ped/*.hdf5 --output-hdf5-file gammas_on_real.hdf5 --max-events 197000
+triggerkit-merge --simulated-charge-drop 0.970 --signal r0 --keep-simulated-alpha --seed 1234 --simtel gammas/*.simtel.gz --real ped/*.hdf5 --output-hdf5-file gammas_on_real.hdf5 --max-events 197000
 ```
 
 Details, measurements and the content of the file: `docs/merge.rst`.
@@ -245,22 +245,22 @@ outnumber them.
 events of the real files, each used once. One simulation file and several real files (the real files are read in the order given):
 
 ```bash
-triggerkit-merge --simtel gamma_200000.simtel.gz --real SST1M2_20261026_0012.fits.fz SST1M2_20261026_0013.fits.fz --output-hdf5-file gamma_on_real.hdf5
-triggerkit-merge --simtel gamma_200000.simtel.gz --real SST1M2_20261026_00*.fits.fz --output-hdf5-file gamma_on_real.hdf5      # the shell expands the pattern
+triggerkit-merge --simulated-charge-drop 0.950 --simtel gamma_200000.simtel.gz --real SST1M2_20261026_0012.fits.fz SST1M2_20261026_0013.fits.fz --output-hdf5-file gamma_on_real.hdf5
+triggerkit-merge --simulated-charge-drop 0.950 --simtel gamma_200000.simtel.gz --real SST1M2_20261026_00*.fits.fz --output-hdf5-file gamma_on_real.hdf5      # the shell expands the pattern
 ```
 
 The other way round, several simulation files and one real file. In order (no `--seed`) the real file must have a pedestal event per gamma (a file of 11 982 events has 871 of them, about 7 %), so stop the merge
 before they run out with `--max-events` (or give `--seed`, which reuses them), or the command stops with an error and writes nothing:
 
 ```bash
-triggerkit-merge --simtel gamma_a.simtel.gz gamma_b.simtel.gz --real SST1M2_20261026_0012.fits.fz --output-hdf5-file gamma_on_real.hdf5 --max-events 800
+triggerkit-merge --simulated-charge-drop 0.950 --simtel gamma_a.simtel.gz gamma_b.simtel.gz --real SST1M2_20261026_0012.fits.fz --output-hdf5-file gamma_on_real.hdf5 --max-events 800
 ```
 
 With the beta and gamma stages stacked in `r0`, for a reader that expects `np.stack([r0_alpha, r0_beta, r0_gamma])` (`--stack-stages`, as for `triggerkit-convert`; a merged file has no `r1`, so the table
 is `r0` instead of `r0alpha`: `(3, 432, 50)` int16, channel 0 the merged alpha, 1 beta, 2 gamma, both before any threshold; the noise is the pedestal events of the real file either way):
 
 ```bash
-triggerkit-merge --simtel gamma_200000.simtel.gz --real SST1M2_20261026_0012.fits.fz --output-hdf5-file gamma_on_real_stacked.hdf5 --stack-stages
+triggerkit-merge --simulated-charge-drop 0.950 --simtel gamma_200000.simtel.gz --real SST1M2_20261026_0012.fits.fz --output-hdf5-file gamma_on_real_stacked.hdf5 --stack-stages
 ```
 
 The table `merge/event/telescope/tel_001` says, for each event, which simulation file (its index in the `--simtel` list) and which simulated event, and which real event, was used.
@@ -268,11 +268,11 @@ The table `merge/event/telescope/tel_001` says, for each event, which simulation
 A command with the options that exist: a simulation without noise as the source, the gamma alone saved, and each real event also kept without the gamma, to compare the same noise with and without it:
 
 ```bash
-triggerkit-merge --signal r0 --simtel gammas_without_noise.simtel.gz --real real_a.fits.fz real_b.fits.fz --output-hdf5-file merged.hdf5 --true-signal --also-noise-alone
+triggerkit-merge --simulated-charge-drop 0.970 --signal r0 --simtel gammas_without_noise.simtel.gz --real real_a.fits.fz real_b.fits.fz --output-hdf5-file merged.hdf5 --true-signal --also-noise-alone
 ```
 
 `triggerkit-merge --help` explains everything. Not validated: `--signal r0` on a real noise-free
-simulation, and that the gain of the simulated telescope is the one of the camera.
+simulation, and that, apart from the voltage drop, the gain of the simulated telescope is the one of the camera.
 
 ## Simulated gammas on real noise, on the fly
 
@@ -281,7 +281,7 @@ simulation, and that the gain of the simulated telescope is the one of the camer
 
 `triggerkit-merge` writes a file per (gammas, real files) pair. `triggerkit.data.RealNoise` does the same addition when the batches are read, so the gammas are never stored
 again for another real file: convert each real file once with `triggerkit-convert --waveform r0 --pedestal-only` (the raw pixels and their pedestal, 78 kB per event, of the pedestal events only: about 70 MB for a night; without `--pedestal-only` the whole night is written, 940 MB), the
-simulation once with `--true-signal`, and give the dataset `Simulation(gamma=..., nsb=RealNoise(real_files, signal="true-signal" | "r0", seed=..., max_shift=...))`; pass `nsb_roll=False` to the dataset and use a window that fits the 50 real samples (`Full()`). Each gamma
+simulation once with `--true-signal`, and give the dataset `Simulation(gamma=..., nsb=RealNoise(real_files, simulated_charge_drop=..., signal="true-signal" | "r0", seed=..., max_shift=...))`; pass `nsb_roll=False` to the dataset and use a window that fits the 50 real samples (`Full()`). Each gamma
 meets a noise event drawn from the pool with a generator seeded by `seed`, the gamma's file name and its event number (reproducible), its peak lands on sample 25 (plus an
 optional random shift). The NSB rows are the pedestal events themselves. The addition is made on the raw pixels, with the arithmetic of `triggerkit-merge` (`true_signal_r0` of the simulation, the pedestal of the real event): checked identical to `triggerkit.tools.merge.merge_pixels` for the same pairs on real data and on synthetic files (0 cell differs); about 0.22 ms per gamma with sst1mpipe's FADC (0.41 ms with the FADC of 0.3.0, 82 samples, measured on the GPU box on 2026-12-07). More in `docs/real_noise.rst`.
 

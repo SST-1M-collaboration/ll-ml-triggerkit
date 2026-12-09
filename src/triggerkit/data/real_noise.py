@@ -7,7 +7,7 @@ simulated gamma is added to one of them when it is read. The same gammas can mee
 
     sim = Simulation(
         gamma=sorted(glob("sim/gammas/*.hdf5")),                              # simulated, converted with ``triggerkit-convert --true-signal``
-        nsb=RealNoise(sorted(glob("real/*.hdf5")), signal="true-signal"),     # real, converted with ``triggerkit-convert --waveform r0``
+        nsb=RealNoise(sorted(glob("real/*.hdf5")), simulated_charge_drop=0.950, signal="true-signal"),     # real, converted with ``triggerkit-convert --waveform r0``
     )
     dataset = TriggerDataset(sim, tel_id_only=1, window=Full(), nsb_roll=False, ...)      # the merged events have the 50 samples of the real data
 
@@ -18,11 +18,11 @@ only those: 871 events, 68.5 MB for a night)::
 
     # 1. an ordinary simulation (with NSB and noise): the signal is its true_signal_r0 (the raw r0 of these files is not needed)
     triggerkit-convert --to-process-file gamma_200000.simtel.gz --output-hdf5-file gamma_200000.hdf5 --true-signal
-    nsb = RealNoise(["noise_0012.hdf5"], signal="true-signal")
+    nsb = RealNoise(["noise_0012.hdf5"], simulated_charge_drop=0.950, signal="true-signal")
 
     # 2. a simulation WITHOUT NSB or electronic noise: the signal is its raw r0 minus the pedestal stored with it (the file needs the raw r0)
     triggerkit-convert --to-process-file gamma_nonoise_200000.simtel.gz --output-hdf5-file gamma_nonoise_200000.hdf5 --waveform r0
-    nsb = RealNoise(["noise_0012.hdf5"], signal="r0")
+    nsb = RealNoise(["noise_0012.hdf5"], simulated_charge_drop=0.970, signal="r0")
 
 ``r0alpha`` and ``true_signal_r0_alpha`` are never merged (a real ``r0alpha`` is clipped at 0 by the FPGA: the noise below 0 is lost, an addition could not be exact); to write the merged events in a file, use
 ``triggerkit-merge``.
@@ -61,7 +61,7 @@ seed and the event: the pulse is then not always at the same sample. A part of t
 
 How exact it is
 ---------------
-The sum ``raw + signal`` is rounded to an integer ADC, clipped to 0..4095 and given to the FADC of sst1mpipe (``TriggerEmulator._compute_trigger_traces``) with the pedestal stored with the real event: the same arithmetic
+The sum ``raw + k x signal`` (``k``: the voltage drop factor of each pixel) is rounded to an integer ADC, clipped to 0..4095 and given to the FADC of sst1mpipe (``TriggerEmulator._compute_trigger_traces``) with the pedestal stored with the real event: the same arithmetic
 as ``triggerkit.tools.merge.merge_pixels``, so the two agree event by event for the same pair, the same peak and the same shift. A pixel the camera flagged without data (``pixels_flags`` 0) gets no
 signal, as in ``triggerkit-merge`` (its raw ADC was replaced by its pedestal when the real file was converted). Where they can still differ: (i) the peak of a gamma is the first of two samples
 whose camera-summed signals are close: here the peak is taken on the signal already rounded per pixel (``true_signal_r0``, integers), in ``triggerkit-merge`` on the float signal, and the rounding of up to 1296 pixels adds a few ADC to the camera sum, so the two peaks differ by one sample for a few percent of the events (3.4 % on synthetic gaussian pulses; not measured on the production), and the gamma is then shifted by one sample more or less than in ``triggerkit-merge``, both being valid; (ii) a shift that asks for a pulse starting before sample 0 of the simulation table
@@ -70,7 +70,9 @@ whose camera-summed signals are close: here the peak is taken on the signal alre
 
 Limits
 ------
-* The gain of the simulated telescope is assumed to be that of the camera: nothing is rescaled, as in ``triggerkit-merge``.
+* The voltage drop of the SiPMs is applied as in ``triggerkit-merge`` (``simulated_charge_drop``, required: see :mod:`triggerkit.camera.voltage_drop`): the signal of each pixel is multiplied by the charge drop of that pixel in the
+  chunk of 100 pedestal events of the real event over ``simulated_charge_drop``; the pedestal events of a chunk the model does not cover are not in the pool, and a file without a usable chunk is refused: a bright night (about 1.6 GHz for telescope 22) cannot be used
+  ("Limit: a bright sky" in that module). Apart from it, the gain of the simulated telescope is assumed to be that of the camera.
 * The window of the dataset must fit the samples of the REAL data (50), not the 82 of the simulation files: ``Fixed(16, 50)`` does not fit and is refused at once.
 * ``nsb_roll=True`` (the default of ``TriggerDataset``) would roll the pixels of the NSB rows only, never of the merged gammas: the two classes would differ by broken neighbour
   correlations. A warning is given; pass ``nsb_roll=False``.
@@ -81,12 +83,13 @@ Limits
 * Validation: ``TriggerDataset`` splits the gamma files between training and validation but by default NOT the NSB (here the pool): training and validation then see the same noise events. ``TriggerDataset(split_nsb=True)`` splits the real FILES like the gamma files and each split's showers meet only the noise of its own files (several real files needed).
 """
 import os
+import warnings
 import zlib
 
 import numpy as np
 
 from triggerkit.FileIO import layout
-from triggerkit.camera import sst1m
+from triggerkit.camera import sst1m, voltage_drop
 from triggerkit.data.simulation import NsbSet
 
 SIGNALS = ("true-signal", "r0")
@@ -106,7 +109,11 @@ def shift_signal(signal, shift, n_samples):
 
 class NoisePool:
     """The pedestal events of one converted real file, as raw pixels: ``waveforms`` ``(n, 1296, T)`` uint16, ``pedestal`` ``(n, 1296)`` float32, ``off`` ``(n, 1296)`` bool (a pixel the camera
-    flagged without data), and their ``event_id``. Only the rows of the pedestal events (``event_type`` with the bit ``PEDESTAL_BIT``) are read from the file."""
+    flagged without data), and their ``event_id``. Only the rows of the pedestal events (``event_type`` with the bit ``PEDESTAL_BIT``) are read from the file.
+
+    The voltage drop (:mod:`triggerkit.camera.voltage_drop`): the pedestal events are cut in chunks of 100 in file order; ``tel_id`` is the telescope of the file (21 or 22), ``chunk`` ``(n,)`` the
+    chunk of each event kept, ``variance`` and ``charge_drop`` ``(n_chunks, 1296)`` the pedestal variance of each pixel in each chunk and the charge drop of the model there, ``chunk_usable``
+    ``(n_chunks,)``. The events of a chunk with a pixel out of the range of the model are NOT in the pool (``n_dropped`` events, a warning says so): the pool holds only noise a shower can be merged on."""
 
     def __init__(self, path):
         import h5py
@@ -127,6 +134,12 @@ class NoisePool:
             rows = np.flatnonzero(layout.is_pedestal(event_type))               # an empty event_type (-1) is not a pedestal event
             if len(rows) == 0:
                 raise ValueError(f"{path}: the real file has no pedestal event (event_type with the bit {layout.PEDESTAL_BIT:#x}) among those converted, so it has no noise to offer")
+            if "tel_id" not in (f[REAL_TABLE].dtype.names or ()):
+                raise KeyError(f"{path}: the table {REAL_TABLE!r} has no tel_id column (the telescope, 21 or 22, sets the voltage drop model): convert the real file again")
+            tel_ids = np.unique(f[REAL_TABLE]["tel_id"][rows.tolist()])
+            if len(tel_ids) != 1:
+                raise ValueError(f"{path}: the pedestal events are of several telescopes ({tel_ids.tolist()})")
+            self.tel_id = int(tel_ids[0])
             chosen = table[rows.tolist()]
         self.waveforms = np.ascontiguousarray(chosen["waveform"])
         self.pedestal = np.ascontiguousarray(chosen["pedestal"], dtype=np.float32)
@@ -135,6 +148,20 @@ class NoisePool:
         del chosen
         if self.waveforms.ndim != 3 or self.waveforms.shape[1] != sst1m.N_PIXELS:
             raise ValueError(f"{path}: the raw waveforms have shape {self.waveforms.shape}, expected (events, {sst1m.N_PIXELS}, samples)")
+        # the voltage drop: one variance per pixel and chunk of 100 pedestal events, the events of a chunk out of the range of the model are dropped
+        stds = np.stack([voltage_drop.event_std(waveform) for waveform in self.waveforms])
+        chunks = voltage_drop.chunks_of(stds, self.off, self.tel_id)
+        self.variance, self.charge_drop, self.chunk_usable = chunks.variance, chunks.charge_drop, chunks.usable
+        keep = chunks.usable[chunks.chunk]
+        self.n_dropped = int((~keep).sum())
+        if self.n_dropped:
+            if not keep.any():
+                raise ValueError(f"{path}: every chunk of pedestal events has a pixel whose variance is out of the range of the voltage drop model of telescope {self.tel_id} "
+                                 f"({voltage_drop.model().variance_range(self.tel_id)[1]:.1f} ADC² at most; highest here {np.nanmax(self.variance):.1f}): no noise a shower can be merged on")
+            warnings.warn(f"{path}: {int((~chunks.usable).sum())} of {len(chunks.usable)} chunks of pedestal events ({self.n_dropped} of {len(keep)} events) are not used: a pixel has a variance out of the "
+                          f"range of the voltage drop model of telescope {self.tel_id} ({voltage_drop.model().variance_range(self.tel_id)[1]:.1f} ADC² at most)", UserWarning, stacklevel=2)
+            self.waveforms, self.pedestal, self.off, self.event_id = (np.ascontiguousarray(a[keep]) for a in (self.waveforms, self.pedestal, self.off, self.event_id))
+        self.chunk = chunks.chunk[keep]
 
     def __len__(self):
         return len(self.waveforms)
@@ -172,10 +199,17 @@ class RealNoise(NsbSet):
     target_sample : the sample of the real window where the peak of each gamma lands.
     max_shift : 0, or the largest whole number of samples the pulse is moved around ``target_sample`` (a random shift per gamma, from the seed).
     seed : makes the gamma / noise pairs and the shifts reproducible.
+    simulated_charge_drop : REQUIRED. The charge drop (voltage drop of the SiPMs) already in the simulated signal, one number in (0, 1]: 1.0 for a simulation made with the nominal (dark)
+        parameters; 0.970 for the noise-free gammas tuned "low" (TEL2, 177 MHz), 0.950 for ``NSBmed4`` (TEL2, 300 MHz) (``voltage_drop.charge_drop_at_rate(22, 177)``). The signal of every
+        pixel is multiplied by the charge drop of that pixel in the real pedestal events (from their variance, per chunk of 100) over this number: :mod:`triggerkit.camera.voltage_drop`.
+        The pedestal events of a chunk with a pixel out of the range of the model are left out of the pool (a warning), a file with no usable chunk raises ``ValueError``: bright nights are not covered.
+        How to find the value for a simulation, check a real file first and read the factor a gamma got (``pools()[i].charge_drop[pools()[i].chunk[row]]`` of its :meth:`pair`): the module docstring of
+        :mod:`triggerkit.camera.voltage_drop`. ``n_pe`` stays the simulated one; real files of telescope 21 are accepted although the simulations are tuned for telescope 22.
     """
 
-    def __init__(self, files, *, signal="true-signal", target_sample=TARGET_SAMPLE, max_shift=0, seed=1337):
+    def __init__(self, files, *, simulated_charge_drop, signal="true-signal", target_sample=TARGET_SAMPLE, max_shift=0, seed=1337):
         super().__init__(files)
+        self.simulated_charge_drop = voltage_drop.check_simulated_charge_drop(simulated_charge_drop)
         if signal not in SIGNALS:
             raise ValueError(f"signal must be one of {SIGNALS}, got {signal!r}")
         if int(target_sample) < 0 or int(max_shift) < 0 or int(seed) < 0:
@@ -184,7 +218,7 @@ class RealNoise(NsbSet):
 
     def subset(self, files):
         """A :class:`RealNoise` with the same settings on only ``files`` (the pools are the ones already loaded: nothing is read twice)."""
-        return RealNoise(list(files), signal=self.signal, target_sample=self.target_sample, max_shift=self.max_shift, seed=self.seed)
+        return RealNoise(list(files), simulated_charge_drop=self.simulated_charge_drop, signal=self.signal, target_sample=self.target_sample, max_shift=self.max_shift, seed=self.seed)
 
     # ---- the pool
     def pools(self):
@@ -231,6 +265,9 @@ class RealNoise(NsbSet):
         ``pedestal`` column of its ``r0`` table; 0 for a production with ``FADC_PEDESTAL 0``, which then changes nothing). The pedestal is required: no estimate (a median) is made.
         ``alpha`` is the FADC of the real pedestal event plus that signal; ``signal`` the gamma alone in the window of the real event, summed over the 3 pixels of each patch
         (each pixel rounded to an integer first), as ``triggerkit-merge --true-signal`` writes it.
+
+        The voltage drop: the signal of each pixel is first multiplied by ``k`` = the charge drop of that pixel in the chunk of the pedestal event / ``simulated_charge_drop``
+        (:mod:`triggerkit.camera.voltage_drop`); both ``alpha`` and ``signal`` hold the scaled gamma. The peak (hence the shift) is the one of the signal BEFORE the scaling.
         """
         if self.signal == "true-signal":
             if true_signal_r0 is None:
@@ -256,11 +293,10 @@ class RealNoise(NsbSet):
         placed = shift_signal(pixels, shift, n_samples)                                                 # the gamma alone in the window of the real event
         if not placed.any():
             return None                                       # the pulse is entirely outside the window (a large shift): a gamma with no signal, not a gamma on pure noise
-        whole = np.issubdtype(placed.dtype, np.integer)                                                 # a true_signal_r0 is already whole ADC: no rounding, no float
-        patches = (placed if whole else np.rint(placed))[sst1m.patch_triplets()].sum(axis=1)             # the target: every pixel, flagged or not
+        placed = placed * voltage_drop.factor(pool.charge_drop[pool.chunk[row]], self.simulated_charge_drop)[:, None]      # the voltage drop of each pixel under the sky of this pedestal event
+        patches = np.rint(placed)[sst1m.patch_triplets()].sum(axis=1)                                   # the target: every pixel, flagged or not
         placed[pool.off[row]] = 0                             # a pixel without data in the real event gets no signal, as in triggerkit-merge
-        total = pool.waveforms[row].astype(np.int32) + placed if whole else np.rint(pool.waveforms[row].astype(np.float64) + placed)
-        merged = np.clip(total, 0, ADC_MAX).astype(np.int16)
+        merged = np.clip(np.rint(pool.waveforms[row].astype(np.float64) + placed), 0, ADC_MAX).astype(np.int16)
         from sst1mpipe.trigger import TriggerEmulator
         alpha = TriggerEmulator._compute_trigger_traces(merged, pool.pedestal[row])
         limit = np.finfo(np.float16).max

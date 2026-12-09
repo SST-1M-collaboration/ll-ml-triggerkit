@@ -74,7 +74,7 @@ def in_range(n_pe):
 
 def make_dataset(gammas, protons, muons, noise):
     sim = Simulation(gamma=gammas, proton=protons, muon=muons,
-                     nsb=RealNoise(noise, signal="true-signal", target_sample=TARGET_SAMPLE, seed=SEED))
+                     nsb=RealNoise(noise, simulated_charge_drop=0.950, signal="true-signal", target_sample=TARGET_SAMPLE, seed=SEED))
     weighting = NpeWeighting(N_LOW, N_HIGH, shape=in_range, below="ignore", n_cut=N_LOW, n_max=N_HIGH)
     return TriggerDataset(
         sim, batch_size=BATCH_SIZE, tel_id_only=1, percent_validation=PERCENT_VALIDATION, seed=SEED,

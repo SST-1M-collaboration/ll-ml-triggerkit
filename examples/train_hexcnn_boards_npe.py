@@ -190,7 +190,7 @@ def in_window(n_pe):
 
 def make_dataset(gammas, protons, muons, noise, max_samples, proton_weight):
     sim = Simulation(gamma=gammas, proton=protons, muon=muons,
-                     nsb=RealNoise(noise, signal="true-signal", target_sample=TARGET_SAMPLE, seed=SEED))
+                     nsb=RealNoise(noise, simulated_charge_drop=0.950, signal="true-signal", target_sample=TARGET_SAMPLE, seed=SEED))
     weighting = NpeWeighting(N_LOW, N_HIGH, shape=in_window, below="ignore", n_cut=N_LOW, n_max=N_HIGH)
     caps = {f"max_{kind}_samples_{split}": max_samples if split == "train" else max_samples // 4
             for kind in ("gamma", "nsb", "extra") for split in ("train", "val")}

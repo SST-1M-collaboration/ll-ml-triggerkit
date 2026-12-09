@@ -150,6 +150,6 @@ def test_bad_arguments_are_argparse_errors_not_tracebacks(tmp_path):
     with pytest.raises(SystemExit):
         convert.main(["--to-process-file", str(existing), "--output-hdf5-file", str(tmp_path / "o.hdf5"), "--max-events", "0"])
     with pytest.raises(SystemExit):
-        merge.main(["--simtel", str(existing), "--real", str(tmp_path / "nothing.fits.fz"), "--output-hdf5-file", str(tmp_path / "m.hdf5")])
+        merge.main(["--simulated-charge-drop", "1.0", "--simtel", str(existing), "--real", str(tmp_path / "nothing.fits.fz"), "--output-hdf5-file", str(tmp_path / "m.hdf5")])
     with pytest.raises(SystemExit):
-        merge.main(["--simtel", str(existing), "--real", str(existing), "--output-hdf5-file", str(tmp_path / "m.hdf5"), "--max-events", "-3"])
+        merge.main(["--simulated-charge-drop", "1.0", "--simtel", str(existing), "--real", str(existing), "--output-hdf5-file", str(tmp_path / "m.hdf5"), "--max-events", "-3"])

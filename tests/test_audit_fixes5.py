@@ -222,9 +222,9 @@ def test_a_file_listed_twice_is_refused_by_the_merge(tmp_path):
     link = tmp_path / "link.simtel.gz"
     link.symlink_to(a)
     with pytest.raises(ValueError, match="more than once"):
-        merge.merge([str(a), str(link)], [str(tmp_path / "r.hdf5")], str(tmp_path / "o.hdf5"))
+        merge.merge([str(a), str(link)], [str(tmp_path / "r.hdf5")], str(tmp_path / "o.hdf5"), simulated_charge_drop=1.0)
     with pytest.raises(ValueError, match="more than once"):
-        merge.merge([str(a)], [str(tmp_path / "r.hdf5"), str(tmp_path / "r.hdf5")], str(tmp_path / "o.hdf5"))
+        merge.merge([str(a)], [str(tmp_path / "r.hdf5"), str(tmp_path / "r.hdf5")], str(tmp_path / "o.hdf5"), simulated_charge_drop=1.0)
 
 
 # ---------------------------------------------------------------------------------------------------------------- the data pipeline
@@ -251,7 +251,7 @@ def test_a_real_noise_subset_keeps_its_settings_and_reads_nothing(tmp_path):
     for name in "abc":
         (tmp_path / f"{name}.hdf5").write_text("x")
         files.append(str(tmp_path / f"{name}.hdf5"))
-    noise = RealNoise(files, signal="r0", target_sample=20, max_shift=2, seed=7)
+    noise = RealNoise(files, signal="r0", target_sample=20, max_shift=2, seed=7, simulated_charge_drop=1.0)
     sub = noise.subset(files[:2])
     assert sub.files == files[:2] and (sub.signal, sub.target_sample, sub.max_shift, sub.seed) == ("r0", 20, 2, 7) and getattr(sub, "_pools", None) is None
 
@@ -291,7 +291,7 @@ def test_the_duplicate_check_of_the_merge_is_fast_on_many_files(tmp_path):
     files = [str(tmp_path / f"f{i}.simtel.gz") for i in range(3000)]
     start = time.time()
     with pytest.raises(ValueError, match="more than once"):
-        merge.merge(files + files[:1], [str(tmp_path / "r.hdf5")], str(tmp_path / "o.hdf5"))
+        merge.merge(files + files[:1], [str(tmp_path / "r.hdf5")], str(tmp_path / "o.hdf5"), simulated_charge_drop=1.0)
     assert time.time() - start < 5
 
 

@@ -2,7 +2,7 @@
 
 Usage::
 
-    triggerkit-merge --simtel GAMMAS.simtel.gz --real SST1M2_....fits.fz --output-hdf5-file merged.hdf5 [--signal true-signal|r0] [--rotations 0 120 240] [options]      (``--help`` lists them;
+    triggerkit-merge --simulated-charge-drop C --simtel GAMMAS.simtel.gz --real SST1M2_....fits.fz --output-hdf5-file merged.hdf5 [--signal true-signal|r0] [--rotations 0 120 240] [options]      (``--help`` lists them;
     ``--simtel-list`` / ``--real-list`` take the files from a text file)
 
 File lists: ``--simtel`` and ``--real`` each take any number of files, or a shell glob (``--simtel gammas/*.simtel.gz --real real/*.fits.fz``: the SHELL expands it, so leave it unquoted; the program gets the
@@ -20,8 +20,8 @@ and the same output, whatever the gammas. The table ``merge/event/telescope/tel_
 file: among all the events of a FITS file, among the rows of a converted file, so it differs between the two), with or without a seed.
 
 What it costs depends on the real files. ``--real`` takes FITS files (``*.fits.fz``) or files already converted with ``triggerkit-convert --waveform r0 --no-emulated --pedestal-only`` (``*.hdf5``, 70 MB for a night
-file, the pedestal events only), or a mix. A FITS file reads an event out of order by decoding a compressed block of 100 events (about 35 ms per event, against 0.5 ms in order), after a pass that reads the event types (a few
-seconds per file, the files in parallel). The draws are known in advance, so 4 reader processes (``READ_WORKERS``) read the FITS events ahead: 1000 gammas took 45.6 s with one process and 23.7 s with four, the same output (about 40 ms
+file, the pedestal events only), or a mix. A FITS file reads an event out of order by decoding a compressed block of 100 events (about 35 ms per event, against 0.5 ms in order), after a pass that reads every pedestal event once for the chunks of the
+voltage drop (the files in parallel in the reader processes; the timings below were measured before this pass existed, when only the event types were read). The draws are known in advance, so 4 reader processes (``READ_WORKERS``) read the FITS events ahead: 1000 gammas took 45.6 s with one process and 23.7 s with four, the same output (about 40 ms
 per gamma becomes 18 ms: 197 000 gammas about 130 min become 60 min, against about 40 min in order). A converted file reads it by position in about a millisecond: a seeded run costs the same as one in order (measured: 200 gammas in 1.9 s from converted files, 11.8 s from the
 FITS file, the same alphas). Converting the pedestals once (``--pedestal-only``) is therefore the way to use ``--seed`` on a large production. A FITS file and its converted file give the same pairs (the same
 ``real_event_id``) and the same alphas; only ``real_row`` differs (see above).
@@ -29,13 +29,13 @@ FITS file, the same alphas). Converting the pedestals once (``--pedestal-only``)
 Recipe, real pedestals + noise-free gammas -> r0alpha, beta, gamma, without the raw r0 or the emulated traces (the merge reads the simtel files itself: only the real side is converted first)::
 
     triggerkit-convert --to-process-file real.fits.fz --output-hdf5-file ped.hdf5 --waveform r0 --no-emulated --pedestal-only          # once per real file: the raw pixels of its pedestal events only
-    triggerkit-merge --signal r0 --stages --simtel gammas/*.simtel.gz --real ped/*.hdf5 --output-hdf5-file merged.hdf5 [--seed 1234]    # in order, or at random with --seed: r0alpha + r0_stages (alpha, beta, gamma)
+    triggerkit-merge --simulated-charge-drop 0.970 --signal r0 --stages --simtel gammas/*.simtel.gz --real ped/*.hdf5 --output-hdf5-file merged.hdf5 [--seed 1234]    # in order, or at random with --seed: r0alpha + r0_stages (alpha, beta, gamma)
 
 The merged file never holds the raw ``r0`` nor ``real/event/emulated_traces``: it has ``r0alpha`` and, with ``--stages``, ``r0_stages`` (``alpha``, ``beta`` = patch7 sums, ``gamma`` = TDSCAN score x 128, both before any threshold).
 
 Ways to run it (the same arguments each time; ``/path/to`` is the clone of ll-ml-triggerkit)::
 
-    triggerkit-merge --simtel FILE --real FILE --output-hdf5-file merged.hdf5 [options]                                                  # the package installed (pip install -e .)
+    triggerkit-merge --simulated-charge-drop C --simtel FILE --real FILE --output-hdf5-file merged.hdf5 [options]                                                  # the package installed (pip install -e .)
     python -m triggerkit.tools.merge --simtel FILE --real FILE --output-hdf5-file merged.hdf5 [options]                                     # the package installed, or with PYTHONPATH=/path/to/ll-ml-triggerkit/src
     PYTHONPATH=/path/to/ll-ml-triggerkit/src python /path/to/ll-ml-triggerkit/src/triggerkit/tools/merge.py --simtel FILE --real FILE --output-hdf5-file merged.hdf5 [options]      # the script by its path
 
@@ -65,7 +65,7 @@ How the two are added (pixel by pixel, BEFORE the FADC, because the FADC is not 
 
 The file holds what the loader reads for a gamma file (``r0alpha``, ``simulation/event/subarray/shower`` with the true energy, direction, core of the simulated gamma, the true image per
 patch from its photoelectrons) and ``merge/event/telescope/tel_001``: for every event the simulated file and event id, the real event id, type, time and run, the real file (index in ``--real``) and row
-(``real_file``, ``real_row``), the shift, the peak sample, the offset of the model, ``in_adc``, ``sim_pedestal`` and ``rotation`` (degrees); the settings and file names are attributes of that table. ``--also-noise-alone`` adds the alpha of the real event WITHOUT the gamma (same noise, paired). ``--true-signal`` adds ``simulation/event/telescope/true_signal/tel_001``: the gamma
+(``real_file``, ``real_row``), the shift, the peak sample, the offset of the model, ``in_adc``, ``sim_pedestal``, ``rotation`` (degrees) and ``real_chunk``; the settings and file names are attributes of that table. ``merge/pedestal_chunks/tel_001`` has the chunks of pedestal events of the real files (the voltage drop, below). ``--also-noise-alone`` adds the alpha of the real event WITHOUT the gamma (same noise, paired). ``--true-signal`` adds ``simulation/event/telescope/true_signal/tel_001``: the gamma
 alone in the window of the real event, shifted like the signal that was added, as ``true_signal_r0_alpha`` (int16 ADC per patch: the sum of the 3 pixels, each rounded to an integer, before the clip),
 ``true_signal_fadc`` (the same after the FADC stage, uint8) and ``pe_count`` (the p.e. whose pulse starts in each sample): 3D targets for training on the merged events (the columns of
 ``triggerkit-convert --true-signal`` that a patch-level file has: there is no per-pixel ``true_signal_r0`` here). With ``--signal r0`` there is no model: ``true_signal_r0_alpha`` is the added
@@ -79,8 +79,13 @@ splitting train and validation) and ``rotation`` tells which is which; ``--max-e
 file is too high by the number of orientations (for training, not for statistics). It needs the pointing and the telescope position of the simtel header (``direction``, ``tel_pos``, ``tel_id``); without them the
 command stops with an error.
 
-Nothing is rescaled: the real raw ADC keeps the scale of the acquisition and the signal keeps the ADC scale of the simulation (``true-signal``: the FADC_AMPLITUDE, pulse and single-p.e.
-spectrum written in the simtel file; ``r0``: its own raw ADC). What it assumes, and does not check: that the gain of the simulated telescope is the one of the camera; that the pixel numbering of the simulation and of the real file are the same (the camera_config.cfg of
+The voltage drop (``--simulated-charge-drop C``, required; :mod:`triggerkit.camera.voltage_drop`): the signal of each pixel is multiplied by ``k`` = the charge drop of that pixel under the real sky / ``C``. The charge drop
+comes from sst1mpipe's ``SiPMVoltageDropModel`` at the variance of the pixel in the chunk of 100 consecutive pedestal events of the real event (the telescope of the real file); ``C`` is the charge drop already in the
+simulated signal (1.0: nominal parameters; 0.970: the noise-free gammas tuned "low"; 0.950: ``NSBmed4``). The pedestal events of a chunk with a pixel out of the range of the model are not used. ``merge/pedestal_chunks/tel_001``
+has one row per chunk (``real_file``, ``chunk``, ``first_row``, ``last_row``, ``n_events``, ``usable``, ``tel_id``, ``variance`` and ``charge_drop`` per pixel), ``real_chunk`` of the merge table says which chunk an event got.
+
+Nothing else is rescaled: the real raw ADC keeps the scale of the acquisition and the signal keeps the ADC scale of the simulation (``true-signal``: the FADC_AMPLITUDE, pulse and single-p.e.
+spectrum written in the simtel file; ``r0``: its own raw ADC). What it assumes, and does not check: that, apart from the voltage drop, the gain of the simulated telescope is the one of the camera; that the pixel numbering of the simulation and of the real file are the same (the camera_config.cfg of
 both); that a window of T samples of the real file holds the gamma at sample 25 (no trigger time is involved: the TDSCAN of the test must find the gamma itself);
 without ``--seed`` the real files must have a pedestal event per merged event (per gamma and orientation with ``--rotations``: the command stops with an error otherwise, and writes nothing; ``--seed`` reuses them).
 
@@ -89,11 +94,11 @@ pedestal events of the real acquisition file (``.fits.fz``), one per merged even
 
     # 1. ordinary simtel.gz productions (with their own NSB and noise): the noise-free signal of each pixel is rebuilt from the photoelectrons (what
     #    ``triggerkit-convert --true-signal`` stores as ``true_signal_r0``, here computed on the fly and not rounded before it is added), then added to the real raw pixels
-    triggerkit-merge --signal true-signal --stack-stages --simtel gamma_200000.simtel.gz gamma_200001.simtel.gz \
+    triggerkit-merge --simulated-charge-drop 0.950 --signal true-signal --stack-stages --simtel gamma_200000.simtel.gz gamma_200001.simtel.gz \
         --real SST1M2_20261026_0012.fits.fz --output-hdf5-file gamma_on_real_stack.hdf5
 
     # 2. simtel.gz simulated WITHOUT NSB or electronic noise (a production with no noise): their raw ``r0`` pixels, minus the pedestal stored in the file (0 for a production with FADC_PEDESTAL 0), are the signal
-    triggerkit-merge --signal r0 --stack-stages --simtel gamma_nonoise_200000.simtel.gz \
+    triggerkit-merge --simulated-charge-drop 0.970 --signal r0 --stack-stages --simtel gamma_nonoise_200000.simtel.gz \
         --real SST1M2_20261026_0012.fits.fz SST1M2_20261026_0013.fits.fz --output-hdf5-file gamma_nonoise_on_real_stack.hdf5
 
 Add ``--true-signal`` for the gamma alone (``true_signal_r0_alpha`` per patch), ``--also-noise-alone`` for the same real events without the gamma, ``--stages`` for ``r0_stages``. Without
@@ -116,7 +121,7 @@ from sst1mpipe.trigger import TriggerEmulator
 from triggerkit.FileIO import layout
 from triggerkit.camera import rotation
 from triggerkit.tools.file_lists import join_files
-from triggerkit.camera import simtel_blocks, sst1m
+from triggerkit.camera import simtel_blocks, sst1m, voltage_drop
 from triggerkit.realdata import source
 from triggerkit.tools import convert_real, stages_table
 
@@ -266,29 +271,89 @@ def real_noise_events(real_files):
     ``baseline`` (1296,) = recorded baseline / 16, ``flags``, the event's numbers, and ``file_index`` / ``row`` (where the event is in the ``real_files``). A file is a FITS file
     (``*.fits.fz``, read with sst1mpipe) or one converted with ``triggerkit-convert --waveform r0`` (``*.hdf5``)."""
     for file_index, path in enumerate(real_files):
-        if _is_hdf5(path):
-            converted = _ConvertedReal(path)
-            try:
-                for row in converted.pedestal_rows():
-                    yield converted.event(row, file_index)
-            finally:
-                converted.close()
+        yield from _file_noise_events(path, file_index)
+
+
+def _file_noise_events(path, file_index):
+    """The pedestal events of ONE real file, in file order (see :func:`real_noise_events`)."""
+    if _is_hdf5(path):
+        converted = _ConvertedReal(path)
+        try:
+            for row in converted.pedestal_rows():
+                yield converted.event(row, file_index)
+        finally:
+            converted.close()
+        return
+    with source.open_file(path) as fits:
+        for row, event in enumerate(fits.Events):
+            if not layout.is_pedestal(source.event_type(event)):          # an empty event_type (-1) is not a pedestal event
+                continue
+            yield _noise_dict(event, file_index, row)
+
+
+# the pedestal events of one real file for the voltage drop: ``rows`` (n,) their rows in the file, in file order, ``tel_id`` 21 or 22, ``chunks`` a voltage_drop.Chunks (chunk of each, variance, charge drop, usable)
+PedestalChunks = namedtuple("PedestalChunks", "rows tel_id chunks")
+
+
+def pedestal_chunks(path):
+    """The :class:`PedestalChunks` of one real file (None when it has no pedestal event): every pedestal event is read once, in file order, for the std of the samples of each pixel; they are cut in chunks of
+    100 and each chunk gets the pedestal variance and the charge drop of each pixel (:mod:`triggerkit.camera.voltage_drop`). A chunk with a pixel out of the range of the model is not ``usable``."""
+    rows, stds, off, tel_ids = [], [], [], set()
+    for noise in _file_noise_events(path, 0):
+        rows.append(noise["row"])
+        stds.append(voltage_drop.event_std(noise["raw"]))
+        off.append(np.asarray(noise["flags"]) == 0)
+        tel_ids.add(int(noise["tel_id"]))
+    if not rows:
+        return None
+    if len(tel_ids) != 1:
+        raise ValueError(f"{path}: the pedestal events are of several telescopes ({sorted(tel_ids)})")
+    tel_id = tel_ids.pop()
+    return PedestalChunks(np.asarray(rows, dtype=np.int64), tel_id, voltage_drop.chunks_of(np.stack(stds), np.stack(off), tel_id))
+
+
+class ChunkTable:
+    """The :class:`PedestalChunks` of the real files, each computed when first asked for (one read of its pedestal events) and kept: what the merge writes in ``merge/pedestal_chunks``."""
+
+    def __init__(self, real_files):
+        self.real_files, self.files = list(real_files), {}
+
+    def set(self, file_index, chunks):
+        self.files[file_index] = chunks
+        if chunks is not None and not chunks.chunks.usable.all():
+            unusable = ~chunks.chunks.usable
+            warnings.warn(f"{self.real_files[file_index]}: {int(unusable.sum())} of {len(unusable)} chunks of pedestal events ({int(unusable[chunks.chunks.chunk].sum())} of {len(chunks.rows)} events) are not used: "
+                          f"a pixel has a variance out of the range of the voltage drop model of telescope {chunks.tel_id} ({voltage_drop.model().variance_range(chunks.tel_id)[1]:.1f} ADC² at most)", UserWarning, stacklevel=2)
+        return chunks
+
+    def of(self, file_index):
+        if file_index not in self.files:
+            self.set(file_index, pedestal_chunks(self.real_files[file_index]))
+        return self.files[file_index]
+
+    def tag(self, noise, position):
+        """``noise`` (the ``position``-th pedestal event of its file) with the ``chunk`` it is in and the ``charge_drop`` (1296,) of that chunk."""
+        chunks = self.files[noise["file_index"]].chunks
+        chunk = int(chunks.chunk[position])
+        noise["chunk"], noise["charge_drop"] = chunk, chunks.charge_drop[chunk]
+        return noise
+
+
+def usable_noise_events(real_files, table):
+    """:func:`real_noise_events` without the pedestal events of the chunks the voltage drop model does not cover, each with its ``chunk`` and the ``charge_drop`` (1296,) of that chunk (``table``: a
+    :class:`ChunkTable` of the same files; a file is read twice, once for its chunks when the merge reaches it)."""
+    for file_index, path in enumerate(real_files):
+        chunks = table.of(file_index)
+        if chunks is None:
             continue
-        with source.open_file(path) as fits:
-            for row, event in enumerate(fits.Events):
-                if not layout.is_pedestal(source.event_type(event)):          # an empty event_type (-1) is not a pedestal event
-                    continue
-                yield _noise_dict(event, file_index, row)
+        with contextlib.closing(_file_noise_events(path, file_index)) as events:          # closes the real file when this generator is closed
+            for position, noise in enumerate(events):
+                if chunks.chunks.usable[chunks.chunks.chunk[position]]:
+                    yield table.tag(noise, position)
 
 
 READ_WORKERS = 4                     # processes that read FITS pedestal events ahead of the merge when the draw is random (1: in this process); a converted file needs none
 _WORKER_FILES = {}                   # in a reader process: the FITS files it has opened
-
-
-def _fits_pedestal_rows(path):
-    """The rows of the pedestal events of one FITS file (``event_type`` only: about 0.4 ms per event, a night file of 11 982 events a few seconds)."""
-    with source.open_file(path) as fits:
-        return [row for row, event in enumerate(fits.Events) if layout.is_pedestal(source.event_type(event))]
 
 
 def _read_fits_event(path, row, file_index):
@@ -310,31 +375,9 @@ class _Later:
         return self.function(*self.args)
 
 
-def pedestal_index(real_files, executor=None):
-    """``[(file_index, row)]`` of every pedestal event of the real files, in file order: for a FITS file only ``event_type`` of each event is read (a few seconds per night file, the files
-    in parallel with an ``executor``), for a converted file the table of event types."""
-    futures = {}
-    for file_index, path in enumerate(real_files):
-        if not _is_hdf5(path) and executor is not None:
-            futures[file_index] = executor.submit(_fits_pedestal_rows, path)
-    index = []
-    for file_index, path in enumerate(real_files):
-        if _is_hdf5(path):
-            converted = _ConvertedReal(path)
-            try:
-                rows = converted.pedestal_rows()
-            finally:
-                converted.close()
-        elif file_index in futures:
-            rows = futures[file_index].result()
-        else:
-            rows = _fits_pedestal_rows(path)
-        index += [(file_index, row) for row in rows]
-    return index
-
-
-def random_noise_events(real_files, seed, workers=None):
-    """The real pedestal events in a RANDOM order drawn from ``seed``, as :func:`real_noise_events` gives them, and without end: the whole pool is shuffled (a permutation), every pedestal event is used
+def random_noise_events(real_files, seed, workers=None, table=None):
+    """The real pedestal events in a RANDOM order drawn from ``seed``, as :func:`usable_noise_events` gives them (the pool is the pedestal events of the chunks the voltage drop model covers, each with its
+    ``chunk`` and ``charge_drop``; ``table``: the :class:`ChunkTable` to fill, the chunks of every file are computed first), and without end: the whole pool is shuffled (a permutation), every pedestal event is used
     once before any is used again, then it is shuffled again. The same ``seed`` and the same ``real_files`` give the same sequence, whatever the simulated gammas, the number of reader processes, and whether a
     file is a FITS file or the same file converted (both list the same pedestal events in the same order).
 
@@ -353,9 +396,19 @@ def random_noise_events(real_files, seed, workers=None):
 
             executor = concurrent.futures.ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"))
             stack.callback(executor.shutdown, wait=False, cancel_futures=True)
-        index = pedestal_index(real_files, executor)
+        table = ChunkTable(real_files) if table is None else table
+        futures = {file_index: executor.submit(pedestal_chunks, path) for file_index, path in enumerate(real_files) if executor is not None and not _is_hdf5(path)}      # the FITS files in parallel
+        index, positions = [], {}
+        for file_index in range(len(real_files)):
+            chunks = table.set(file_index, futures[file_index].result()) if file_index in futures else table.of(file_index)
+            if chunks is None:
+                continue
+            for position, row in enumerate(chunks.rows.tolist()):
+                if chunks.chunks.usable[chunks.chunks.chunk[position]]:
+                    index.append((file_index, row))
+                    positions[file_index, row] = position
         if not index:
-            raise RuntimeError("the real files hold no pedestal event (event_type with the bit 0x8): there is no noise to put the gammas on")
+            raise RuntimeError("the real files hold no usable pedestal event (event_type with the bit 0x8, in a chunk the voltage drop model covers): there is no noise to put the gammas on")
         rng = np.random.default_rng(int(seed))
         sources = {}
 
@@ -378,12 +431,19 @@ def random_noise_events(real_files, seed, workers=None):
             for k in rng.permutation(len(index)):
                 window.append(request(*index[int(k)]))
                 if len(window) > ahead:
-                    yield window.popleft().result()
+                    noise = window.popleft().result()
+                    yield table.tag(noise, positions[noise["file_index"], noise["row"]])
 
 
 def merge(simtel_files, real_files, output_file, signal="true-signal", also_noise_alone=False, stages=False, stack_stages=False, true_signal=False, max_events=None, tel=1,
-          progress_every=100, keep_simulated_alpha=False, seed=None, rotations=(0,), loop_gammas=False):
+          progress_every=100, keep_simulated_alpha=False, seed=None, rotations=(0,), loop_gammas=False, *, simulated_charge_drop):
     """Merge simulated gammas into real noise, write ``output_file`` (overwritten): see the module docstring. Returns the number of events written.
+
+    ``simulated_charge_drop`` (required): the charge drop (voltage drop of the SiPMs) already in the simulated signal, in (0, 1]: 1.0 for a simulation made with the nominal (dark) parameters, 0.970 for the
+    noise-free gammas tuned "low" (TEL2, 177 MHz), 0.950 for ``NSBmed4``. The signal of each pixel is multiplied by the charge drop of that pixel in the chunk of 100 pedestal events of the real event, over this
+    number (:mod:`triggerkit.camera.voltage_drop`, with how to find the value for a simulation, how to check a real file first with :func:`pedestal_chunks`, and how to read the factor of an event from the file
+written); the pedestal events of a chunk the model does not cover are not used: a bright night can have none left (``RuntimeError``; see "Limit: a bright sky" there). With ``seed`` and FITS files the reader
+processes are spawned: a script must call this under ``if __name__ == "__main__":``.
 
     ``loop_gammas``: when the gammas run out before the pedestal events, start again from the first gamma, on the next pedestal events, until the pedestals run out (without ``seed``: the end of the
     merge, not an error, once at least one pass over the gammas is done) or ``max_events`` is reached (required with ``seed``, whose pool never runs out: ``ValueError`` otherwise). A gamma is written in ALL its orientations or not at all: the one the pedestals run out on is dropped (``max_events`` alone can still cut a gamma). A file listed twice in ``simtel_files`` or ``real_files`` is refused.
@@ -403,6 +463,7 @@ def merge(simtel_files, real_files, output_file, signal="true-signal", also_nois
         if duplicates:
             raise ValueError(f"the {name} files list {duplicates[0]} more than once (the same file under two names counts too): list each file once")
     output_file = str(output_file)
+    simulated_charge_drop = voltage_drop.check_simulated_charge_drop(simulated_charge_drop)
     if loop_gammas and seed is not None and max_events is None:
         raise ValueError("loop_gammas with a seed never ends (the pool of pedestal events is shuffled again and again): give max_events")
     if seed is not None and int(seed) < 0:
@@ -417,7 +478,8 @@ def merge(simtel_files, real_files, output_file, signal="true-signal", also_nois
                       "Nothing is modelled.", UserWarning, stacklevel=2)
     partial = output_file + ".partial"
     try:
-        written = _merge(simtel_files, real_files, partial, signal, also_noise_alone, stages, stack_stages, true_signal, max_events, tel, progress_every, keep_simulated_alpha, seed, rotations, loop_gammas)
+        written = _merge(simtel_files, real_files, partial, signal, also_noise_alone, stages, stack_stages, true_signal, max_events, tel, progress_every, keep_simulated_alpha, seed, rotations, loop_gammas,
+                         simulated_charge_drop=simulated_charge_drop)
         os.replace(partial, output_file)
     except BaseException:
         if os.path.exists(partial):
@@ -426,15 +488,17 @@ def merge(simtel_files, real_files, output_file, signal="true-signal", also_nois
     return written
 
 
-def _merge(simtel_files, real_files, output_file, signal, also_noise_alone, stages, stack_stages, true_signal, max_events, tel, progress_every, keep_simulated_alpha=False, seed=None, rotations=(0,), loop_gammas=False):
-    noise_stream = real_noise_events(real_files) if seed is None else random_noise_events(real_files, seed)          # in order, or shuffled by the seed
+def _merge(simtel_files, real_files, output_file, signal, also_noise_alone, stages, stack_stages, true_signal, max_events, tel, progress_every, keep_simulated_alpha=False, seed=None, rotations=(0,), loop_gammas=False,
+           *, simulated_charge_drop):
+    table = ChunkTable(real_files)                                 # the chunks of pedestal events of each real file: their variance and charge drop (the voltage drop)
+    noise_stream = usable_noise_events(real_files, table) if seed is None else random_noise_events(real_files, seed, table=table)          # in order, or shuffled by the seed
     with contextlib.closing(noise_stream):                         # the generators close the real files and the reader processes they opened, also when the merge fails
         return _merge_events(noise_stream, simtel_files, real_files, output_file, signal, also_noise_alone, stages, stack_stages, true_signal, max_events, tel, progress_every, keep_simulated_alpha,
-                             seed, rotations, loop_gammas)
+                             seed, rotations, loop_gammas, simulated_charge_drop, table)
 
 
 def _merge_events(noise_stream, simtel_files, real_files, output_file, signal, also_noise_alone, stages, stack_stages, true_signal, max_events, tel, progress_every, keep_simulated_alpha,
-                  seed, rotations, loop_gammas):
+                  seed, rotations, loop_gammas, simulated_charge_drop, chunk_table):
     import tables
     from triggerkit.camera.true_signal import TrueSignalModel
 
@@ -465,7 +529,7 @@ def _merge_events(noise_stream, simtel_files, real_files, output_file, signal, a
                 if pass_index > 0:
                     exhausted = True                               # loop_gammas: the pedestals ran out in a later pass: the normal end, the incomplete gamma is not written
                     break
-                raise RuntimeError(f"the real files have only {written + len(noises)} pedestal events for the events to merge (one per gamma and orientation): give more real files"
+                raise RuntimeError(f"the real files have only {written + len(noises)} usable pedestal events (those of the chunks the voltage drop model covers) for the events to merge (one per gamma and orientation): give more real files"
                                    + (", fewer --rotations, or --max-events N" if not loop_gammas else "; with --loop-gammas the real files must cover at least one pass over the gammas (or give --max-events N)"))
             for degrees, noise in zip(rotations, noises):
                 n_samples = noise["raw"].shape[1]
@@ -477,8 +541,9 @@ def _merge_events(noise_stream, simtel_files, real_files, output_file, signal, a
                         "event_id": tables.Int64Col(pos=0), "sim_file": tables.Int32Col(pos=1), "sim_event_id": tables.Int64Col(pos=2), "real_event_id": tables.Int64Col(pos=3),
                         "real_event_type": tables.Int64Col(pos=4), "real_time_s": tables.Int64Col(pos=5), "real_time_ns": tables.Int64Col(pos=6), "real_run_id": tables.Int64Col(pos=7),
                         "shift": tables.Int16Col(pos=8), "peak_sample": tables.Int16Col(pos=9), "offset": tables.Float32Col(pos=10),
-                        "in_adc": tables.BoolCol(pos=11), "sim_pedestal": tables.Float32Col(pos=12), "real_file": tables.Int32Col(pos=13), "real_row": tables.Int32Col(pos=14), "rotation": tables.Int16Col(pos=15)}, createparents=True,
-                        title="one row per merged event: simulated gamma (file, event id), real noise event, time shift in samples, model offset, simulated pedestal removed (ADC, 0 for the model), rotation of the gamma (degrees)")
+                        "in_adc": tables.BoolCol(pos=11), "sim_pedestal": tables.Float32Col(pos=12), "real_file": tables.Int32Col(pos=13), "real_row": tables.Int32Col(pos=14), "rotation": tables.Int16Col(pos=15),
+                        "real_chunk": tables.Int32Col(pos=16)}, createparents=True,
+                        title="one row per merged event: simulated gamma (file, event id), real noise event, time shift in samples, model offset, simulated pedestal removed (ADC, 0 for the model), rotation of the gamma (degrees), chunk of pedestal events of the real event (merge/pedestal_chunks)")
                     if also_noise_alone:
                         alone_table = h5.create_table("/merge/event/noise_alpha", "tel_001", {
                             "event_id": tables.Int64Col(pos=0), "waveform": tables.UInt8Col(shape=(sst1m.N_PATCHES, n_samples), pos=1)}, createparents=True, filters=filters,
@@ -508,6 +573,7 @@ def _merge_events(noise_stream, simtel_files, real_files, output_file, signal, a
                 else:
                     moved, offset = window_signal(gamma.pixels, shift, n_samples), np.nan
                 moved = rotation.turn_pixels(moved, degrees)                             # the signal is turned, the real noise is not
+                moved = moved * voltage_drop.factor(noise["charge_drop"], simulated_charge_drop)[:, None]      # the voltage drop of each pixel under the sky of this pedestal event
                 alpha = merge_pixels(noise["raw"], noise["baseline"], noise["flags"], moved)
                 shower, images = tables_.shower, tables_.images
                 event_id = written
@@ -521,15 +587,14 @@ def _merge_events(noise_stream, simtel_files, real_files, output_file, signal, a
                 shower.append([(run, event_id, energy, alt, az, core_x, core_y, h_first, x_max, depth, primary)])
                 images.append([(run, event_id, 1, int(true_image.sum()), true_image)])
                 merge_table.append([(event_id, gamma.file_index, gamma.event_id, noise["event_id"], noise["event_type"], noise["time_s"], noise["time_ns"], noise["run_id"], shift,
-                                     gamma.peak, offset, gamma.in_adc, gamma.pedestal, noise["file_index"], noise["row"], degrees)])
+                                     gamma.peak, offset, gamma.in_adc, gamma.pedestal, noise["file_index"], noise["row"], degrees, noise["chunk"])])
                 if stage_table is not None:
                     stage_table.append([(event_id, *stages_table.stages_of(alpha))])
                 if signal_table is not None:
+                    patch_signal, patch_fadc = TrueSignalModel.adc_of(moved), TrueSignalModel.fadc_of(moved).astype(np.uint8)      # the gamma as it is in the merged event: turned, with the voltage drop
                     if signal == "true-signal":
-                        _, patch_signal, patch_fadc, counts = TrueSignalModel.arrays(gamma.result, n_samples, offset=offset)
-                        patch_signal, patch_fadc, counts = (rotation.turn_patches(a, degrees) for a in (patch_signal, patch_fadc, counts))
+                        counts = rotation.turn_patches(TrueSignalModel.arrays(gamma.result, n_samples, offset=offset)[3], degrees)      # the photoelectrons as simulated: the voltage drop does not thin them
                     else:                                          # the signal is the raw ADC of a noise-free simulation: no model, no p.e. placed in time
-                        patch_signal, patch_fadc = TrueSignalModel.adc_of(moved), TrueSignalModel.fadc_of(moved).astype(np.uint8)
                         counts = np.zeros((sst1m.N_PATCHES, n_samples), dtype=np.uint8)
                     signal_table.append([(event_id, True, offset, patch_signal, patch_fadc, counts, gamma.in_adc, signal == "true-signal")])
                 if sim_alpha_table is not None:
@@ -546,7 +611,16 @@ def _merge_events(noise_stream, simtel_files, real_files, output_file, signal, a
             if exhausted or (max_events is not None and written >= max_events):
                 break
         if merge_table is not None:
-            merge_table.attrs.settings = json.dumps({"signal": signal, "target_sample": TARGET_SAMPLE, "also_noise_alone": also_noise_alone, "true_signal": true_signal, "keep_simulated_alpha": keep_simulated_alpha, "seed": seed, "tel": tel, "rotations": list(rotations), "loop_gammas": loop_gammas,
+            chunk_rows = [(file_index, chunk, int(info.rows[info.chunks.chunk == chunk][0]), int(info.rows[info.chunks.chunk == chunk][-1]), int((info.chunks.chunk == chunk).sum()),
+                           bool(info.chunks.usable[chunk]), info.tel_id, info.chunks.variance[chunk], info.chunks.charge_drop[chunk])
+                          for file_index, info in sorted(chunk_table.files.items()) if info is not None for chunk in range(len(info.chunks.usable))]
+            chunks_out = h5.create_table("/merge/pedestal_chunks", "tel_001", {
+                "real_file": tables.Int32Col(pos=0), "chunk": tables.Int32Col(pos=1), "first_row": tables.Int64Col(pos=2), "last_row": tables.Int64Col(pos=3), "n_events": tables.Int32Col(pos=4),
+                "usable": tables.BoolCol(pos=5), "tel_id": tables.Int16Col(pos=6), "variance": tables.Float32Col(shape=(sst1m.N_PIXELS,), pos=7), "charge_drop": tables.Float32Col(shape=(sst1m.N_PIXELS,), pos=8)},
+                createparents=True, filters=filters,
+                title="the chunks of pedestal events of the real files read (voltage drop): rows of the first and last pedestal event, pedestal variance (ADC2) and charge drop of the model per pixel (NaN: no variance or out of the model), usable or not")
+            chunks_out.append(chunk_rows)
+            merge_table.attrs.settings = json.dumps({"simulated_charge_drop": simulated_charge_drop, "chunk_size": voltage_drop.CHUNK_SIZE, "signal": signal, "target_sample": TARGET_SAMPLE, "also_noise_alone": also_noise_alone, "true_signal": true_signal, "keep_simulated_alpha": keep_simulated_alpha, "seed": seed, "tel": tel, "rotations": list(rotations), "loop_gammas": loop_gammas,
                                                      "simtel_files": [os.path.basename(f) for f in simtel_files], "real_files": [os.path.basename(f) for f in real_files]})
     if written == 0:
         raise RuntimeError("no simulated event could be merged: none has a signal (for --signal true-signal: a photoelectron list), or the telescope number --tel is not in the file")
@@ -565,8 +639,10 @@ The signal comes from one of two kinds of simtel files (--signal):
 HOW THEY ARE ADDED (pixel by pixel, BEFORE the FADC, which is not linear: it clips each triplet sum at 0 and 255)
   1. a real noise event: a pedestal event (event_type with the bit 0x8 = INTERNAL: a random trigger, real NSB with no trigger bias), its raw pixels and recorded baseline;
   2. the signal of the gamma moved by a whole number of samples so that its peak lands on sample 25, the middle of the 50-sample window; nothing is interpolated;
-  3. raw + signal, rounded to an integer ADC, clipped to 0..4095; nothing is rescaled: the real ADC and the simulated ADC keep their own scale;
-  4. the FADC of sst1mpipe (TriggerEmulator._compute_trigger_traces, real baseline): the merged R0 alpha, 432 patches x T samples, uint8, in the table r0alpha.
+  3. the signal of each pixel times k = (charge drop of the pixel under the real sky) / (--simulated-charge-drop): the voltage drop of the SiPMs. The charge drop is the one of sst1mpipe's model at the variance
+     of the pixel in the chunk of 100 pedestal events of the real event; a chunk with a pixel out of the range of the model is not used;
+  4. raw + k x signal, rounded to an integer ADC, clipped to 0..4095; nothing else is rescaled: the real ADC and the simulated ADC keep their own scale;
+  5. the FADC of sst1mpipe (TriggerEmulator._compute_trigger_traces, real baseline): the merged R0 alpha, 432 patches x T samples, uint8, in the table r0alpha.
 
 OUTPUT (what the loader reads for a gamma file, plus the provenance)
   r0alpha                            the merged alpha (with --stack-stages the table is r0 and holds np.stack([alpha, beta, gamma]), int16)
@@ -578,7 +654,8 @@ OUTPUT (what the loader reads for a gamma file, plus the provenance)
   merge/event/noise_alpha/tel_001    with --also-noise-alone: the alpha of the same real event WITHOUT the gamma (same noise), for paired comparisons
   merge/event/telescope/tel_001      per event: simulated file and event id, real event id / type / time / run, real_file (index in --real) and real_row, shift, peak sample, model offset, in_adc,
                                      sim_pedestal (the simulated pedestal Psi that was subtracted, ADC: 0 for true-signal and for a simulated r0 that has none), rotation (degrees, 0 unless
-                                     --rotations); the settings and file names are attributes of this table
+                                     --rotations), real_chunk; the settings and file names are attributes of this table
+  merge/pedestal_chunks/tel_001      the chunks of pedestal events of the real files read: real_file, chunk, first_row, last_row, n_events, usable, tel_id, variance and charge_drop per pixel (the voltage drop)
 
 ROTATIONS (--rotations 0 120 240, default 0)
   Every gamma is written once per angle: its SIGNAL and its TRUTH (true_az, true_alt, true_core_x, true_core_y, true image, true-signal tables, kept simulated alpha) are turned about the optical axis; energy,
@@ -589,7 +666,10 @@ ROTATIONS (--rotations 0 120 240, default 0)
 
 EPILOG = """\
 WHAT IT ASSUMES AND DOES NOT CHECK
-  - the gain of the simulated telescope is the one of the camera (nothing is rescaled: the production has 6.57 ADC per p.e. and a pulse shape tuned for SST1M2, not measured
+  - the voltage drop refuses a whole chunk of 100 pedestal events for ONE pixel out of the model (variance above 74.2 ADC2 for telescope 21, 339.9 for telescope 22): a bright night can have no usable pedestal
+    event (SST1M2_20261026_0028, about 1.6 GHz: 0 chunk of 19, the same 4 to 6 pixels at 342 to 475 ADC2; ordinary nights at 200 to 300 MHz are used whole). The crosstalk is not corrected and the
+    photoelectrons are not thinned (the amplitude is scaled).
+  - apart from the voltage drop, the gain of the simulated telescope is the one of the camera (nothing else is rescaled: the production has 6.57 ADC per p.e. and a pulse shape tuned for SST1M2, not measured
     on the night of the real file); the pixel numbering is the same (camera_config.cfg); no trigger time is involved: the window holds the gamma at sample 25,
     the trigger of the test (the TDSCAN) must find it.
   - without --seed the real files need a pedestal event per merged event (per gamma and orientation with --rotations): the command stops with an error, and writes nothing, if they have fewer (--seed reuses them).
@@ -607,7 +687,7 @@ FILE LISTS AND THE PAIRING
   list) gets the k-th pedestal event (the real files one after the other, pedestal events in file order). If the pedestals run out before the events the command stops with an error and writes nothing: give more
   real files, fewer --rotations, --max-events N, or --seed (below). With the opposite problem, fewer gammas than pedestals (17 000 gammas, 100 000 pedestals), --loop-gammas starts again
   from the first gamma on the next pedestal events until the pedestals run out (the end, not an error) or --max-events is reached (needed with --seed).
-  triggerkit-merge --simtel gammas/*.simtel.gz --real real/*.fits.fz --output-hdf5-file gamma_on_real.hdf5 --max-events 197000
+  triggerkit-merge --simulated-charge-drop 0.950 --simtel gammas/*.simtel.gz --real real/*.fits.fz --output-hdf5-file gamma_on_real.hdf5 --max-events 197000
 
 RANDOM PAIRING (--seed N)
   With --seed N each merged event (each gamma, or each orientation of a gamma with --rotations) gets a pedestal event drawn at random instead of the next one: the pool of pedestal events is shuffled with that seed, each one is used once before any is used again (then it is shuffled
@@ -624,16 +704,16 @@ HOW TO RUN IT (the same arguments each time; /path/to is the clone of ll-ml-trig
 EXAMPLES
   # real pedestals converted once (raw pixels of the pedestal events only), noise-free gammas read from their simtel files; output: r0alpha + r0_stages (alpha, beta, gamma), no raw r0, no emulated traces
   triggerkit-convert --to-process-file real.fits.fz --output-hdf5-file ped.hdf5 --waveform r0 --no-emulated --pedestal-only
-  triggerkit-merge --signal r0 --stages --simtel gammas/*.simtel.gz --real ped/*.hdf5 --output-hdf5-file merged.hdf5 [--seed 1234]
-  triggerkit-merge --simtel gamma_200000.simtel.gz gamma_200005.simtel.gz --real SST1M2_20261026_0012.fits.fz --output-hdf5-file gamma_on_real.hdf5
-  triggerkit-merge --signal r0 --simtel gammas_without_noise.simtel.gz --real real_a.fits.fz real_b.fits.fz --output-hdf5-file merged.hdf5 --also-noise-alone
-  triggerkit-merge --signal r0 --rotations 0 120 240 --seed 1234 --simtel-list gammas.txt --real-list pedestals.txt --keep-simulated-alpha --output-hdf5-file gammas_on_real.hdf5
+  triggerkit-merge --simulated-charge-drop 0.970 --signal r0 --stages --simtel gammas/*.simtel.gz --real ped/*.hdf5 --output-hdf5-file merged.hdf5 [--seed 1234]
+  triggerkit-merge --simulated-charge-drop 0.950 --simtel gamma_200000.simtel.gz gamma_200005.simtel.gz --real SST1M2_20261026_0012.fits.fz --output-hdf5-file gamma_on_real.hdf5
+  triggerkit-merge --simulated-charge-drop 0.970 --signal r0 --simtel gammas_without_noise.simtel.gz --real real_a.fits.fz real_b.fits.fz --output-hdf5-file merged.hdf5 --also-noise-alone
+  triggerkit-merge --simulated-charge-drop 0.970 --signal r0 --rotations 0 120 240 --seed 1234 --simtel-list gammas.txt --real-list pedestals.txt --keep-simulated-alpha --output-hdf5-file gammas_on_real.hdf5
 
 THE np.stack LAYOUT (--stack-stages: table r0 = np.stack([alpha, beta, gamma]), (n, 3, 432, 50) int16), the noise being the pedestal events of the real file in both cases
   1. simtel.gz productions with NSB and noise: the signal is the noise-free signal rebuilt from the photoelectrons (the true_signal_r0 of triggerkit-convert --true-signal, computed here)
-     triggerkit-merge --signal true-signal --stack-stages --simtel gamma_200000.simtel.gz gamma_200001.simtel.gz --real SST1M2_20261026_0012.fits.fz --output-hdf5-file gamma_on_real_stack.hdf5
+     triggerkit-merge --simulated-charge-drop 0.950 --signal true-signal --stack-stages --simtel gamma_200000.simtel.gz gamma_200001.simtel.gz --real SST1M2_20261026_0012.fits.fz --output-hdf5-file gamma_on_real_stack.hdf5
   2. simtel.gz simulated without NSB or noise: their raw r0 pixels (minus the pedestal stored in the file, 0 if it has none) are the signal
-     triggerkit-merge --signal r0 --stack-stages --simtel gamma_nonoise_200000.simtel.gz --real SST1M2_20261026_0012.fits.fz --output-hdf5-file gamma_nonoise_on_real_stack.hdf5
+     triggerkit-merge --simulated-charge-drop 0.970 --signal r0 --stack-stages --simtel gamma_nonoise_200000.simtel.gz --real SST1M2_20261026_0012.fits.fz --output-hdf5-file gamma_nonoise_on_real_stack.hdf5
 """
 
 
@@ -649,6 +729,10 @@ def build_parser():
     how = parser.add_argument_group("the signal")
     how.add_argument("--signal", choices=SIGNAL_MODES, default="true-signal", help="where the signal of a gamma comes from: its modelled true signal (ordinary simtel files) or the raw ADC of a noise-free simtel file (default: true-signal)")
     how.add_argument("--tel", type=int, default=1, metavar="ID", help="telescope number in the simtel files (default: 1)")
+    how.add_argument("--simulated-charge-drop", type=float, required=True, metavar="C",
+                     help="the charge drop (voltage drop of the SiPMs) ALREADY in the simulated signal, in (0, 1]: 1.0 for a simulation made with the nominal (dark) parameters, 0.970 for the noise-free gammas tuned "
+                          "\"low\" (TEL2, 177 MHz), 0.950 for NSBmed4 (TEL2, 300 MHz). The signal of each pixel is multiplied by the charge drop of that pixel under the real sky (sst1mpipe's model, from the variance "
+                          "of the pixel in the chunk of 100 pedestal events of the real event) over C; the pedestal events of a chunk the model does not cover are not used")
     how.add_argument("--rotations", type=int, nargs="+", default=[0], metavar="DEG", choices=rotation.ROTATIONS,
                      help="the orientations in which every gamma is written, among 0, 120 and 240 degrees (default: 0): `--rotations 0 120 240` writes each gamma three times, "
                           "its signal and its truth (azimuth, altitude, core, true image, true-signal tables, kept simulated alpha) turned about the optical axis, on three DIFFERENT real pedestal events "
@@ -676,6 +760,8 @@ def main(argv=None):
         parser.error(f"--max-events must be at least 1 (or left out for all the events), got {args.max_events}")
     if args.seed is not None and args.seed < 0:
         parser.error(f"--seed must be >= 0, got {args.seed}")
+    if not 0 < args.simulated_charge_drop <= 1:
+        parser.error(f"--simulated-charge-drop must be in (0, 1] (1.0 for a simulation made with the nominal parameters), got {args.simulated_charge_drop}")
     if args.loop_gammas and args.seed is not None and args.max_events is None:
         parser.error("--loop-gammas with --seed never ends (the pool of pedestal events is shuffled again and again): give --max-events")
     try:
@@ -690,7 +776,7 @@ def main(argv=None):
             parser.error(f"{path}: no such file")
     n = merge(args.simtel, args.real, args.output_hdf5_file, signal=args.signal, also_noise_alone=args.also_noise_alone, stages=args.stages, stack_stages=args.stack_stages,
               true_signal=args.true_signal, max_events=args.max_events, tel=args.tel, keep_simulated_alpha=args.keep_simulated_alpha, seed=args.seed, rotations=args.rotations,
-              loop_gammas=args.loop_gammas)
+              loop_gammas=args.loop_gammas, simulated_charge_drop=args.simulated_charge_drop)
     print(f"{n} merged events written to {args.output_hdf5_file}")
 
 

@@ -82,7 +82,7 @@ def test_the_flagged_pixels_of_the_real_file_are_in_the_pool(tmp_path):
 
 
 def test_the_sizes_of_the_source(real_files):
-    noise = RealNoise(real_files)
+    noise = RealNoise(real_files, simulated_charge_drop=1.0)
     assert noise.size() == 50 and noise.simulated() == 50 and noise.written() == 50 and noise.n_samples == T
 
 
@@ -104,11 +104,11 @@ def test_a_file_of_the_old_layout_is_refused(tmp_path):
 
 def test_arguments_are_checked(real_files):
     with pytest.raises(ValueError, match="signal must be one of"):
-        RealNoise(real_files, signal="pixels")
+        RealNoise(real_files, signal="pixels", simulated_charge_drop=1.0)
     with pytest.raises(ValueError, match=">= 0"):
-        RealNoise(real_files, max_shift=-1)
+        RealNoise(real_files, max_shift=-1, simulated_charge_drop=1.0)
     with pytest.raises(ValueError, match=">= 0"):
-        RealNoise(real_files, seed=-3)                                                        # numpy refuses a negative seed, late and obscurely
+        RealNoise(real_files, seed=-3, simulated_charge_drop=1.0)                                                        # numpy refuses a negative seed, late and obscurely
 
 
 def test_a_real_file_without_pedestal_events_is_refused_with_its_reason(tmp_path):
@@ -118,7 +118,7 @@ def test_a_real_file_without_pedestal_events_is_refused_with_its_reason(tmp_path
 
 
 def test_the_noise_of_a_gamma_depends_on_the_seed_the_file_and_the_event_only(real_files):
-    a, b, c = RealNoise(real_files, seed=1), RealNoise(real_files, seed=1), RealNoise(real_files, seed=2)
+    a, b, c = RealNoise(real_files, seed=1, simulated_charge_drop=1.0), RealNoise(real_files, seed=1, simulated_charge_drop=1.0), RealNoise(real_files, seed=2, simulated_charge_drop=1.0)
     pairs = [a.pair("/x/gammas/g0.hdf5", event) for event in range(40)]
     assert pairs == [b.pair("/y/other/folder/g0.hdf5", event) for event in range(40)]         # same seed, same file name, same event: the same noise, whatever the folder
     assert pairs != [c.pair("/x/gammas/g0.hdf5", event) for event in range(40)]               # another seed
@@ -130,22 +130,22 @@ def test_the_noise_of_a_gamma_depends_on_the_seed_the_file_and_the_event_only(re
 
 
 def test_the_pairs_are_drawn_with_replacement(real_files):
-    few = RealNoise(real_files[1:], seed=3)                                                      # 20 noise events for 100 gammas
+    few = RealNoise(real_files[1:], seed=3, simulated_charge_drop=1.0)                                                      # 20 noise events for 100 gammas
     rows = [few.pair("g.hdf5", event)[1] for event in range(100)]
     assert len(set(rows)) <= 20 and max(np.bincount(rows)) > 1
 
 
 def test_the_random_shift_stays_in_range_and_is_reproducible(real_files):
-    noise = RealNoise(real_files, max_shift=3, seed=5)
+    noise = RealNoise(real_files, max_shift=3, seed=5, simulated_charge_drop=1.0)
     extras = [noise.pair("g.hdf5", event)[2] for event in range(200)]
     assert set(extras) == set(range(-3, 4))
-    assert extras == [RealNoise(real_files, max_shift=3, seed=5).pair("g.hdf5", event)[2] for event in range(200)]
+    assert extras == [RealNoise(real_files, max_shift=3, seed=5, simulated_charge_drop=1.0).pair("g.hdf5", event)[2] for event in range(200)]
 
 
 # ------------------------------------------------------------------------------------------------------------------------------ the merge
 def test_the_merge_is_the_pixel_level_merge_of_the_same_pair(real_files):
     """The point of the raw layout: ``RealNoise`` and ``triggerkit-merge`` do the same arithmetic, so a gamma on a noise event gives the same alpha, including where a patch clips at 255 and at 0."""
-    noise = RealNoise(real_files, signal="true-signal", seed=4)
+    noise = RealNoise(real_files, signal="true-signal", seed=4, simulated_charge_drop=1.0)
     rng = np.random.default_rng(9)
     for event in range(12):
         signal = np.zeros((N_PIXELS, 82), np.int16)
@@ -162,7 +162,7 @@ def test_the_merge_is_the_pixel_level_merge_of_the_same_pair(real_files):
 
 
 def test_the_peak_lands_on_the_target_sample_and_the_alpha_is_noise_plus_signal(real_files):
-    noise = RealNoise(real_files, signal="true-signal", seed=4)
+    noise = RealNoise(real_files, signal="true-signal", seed=4, simulated_charge_drop=1.0)
     signal = pulse(peak=40)
     alpha, moved = noise.merge("g.hdf5", 7, empty_waveform(), signal)
     file_index, row, _ = noise.pair("g.hdf5", 7)
@@ -179,20 +179,20 @@ def test_the_peak_lands_on_the_target_sample_and_the_alpha_is_noise_plus_signal(
 
 
 def test_the_alpha_is_clipped_to_the_fadc_range(real_files):
-    noise = RealNoise(real_files, seed=4)
+    noise = RealNoise(real_files, seed=4, simulated_charge_drop=1.0)
     alpha, _ = noise.merge("g.hdf5", 1, empty_waveform(), pulse(amplitude=900))
     assert alpha.max() == 255 and alpha.min() >= 0
 
 
 def test_a_gamma_without_signal_is_skipped(real_files):
-    noise = RealNoise(real_files)
+    noise = RealNoise(real_files, simulated_charge_drop=1.0)
     assert noise.merge("g.hdf5", 1, empty_waveform(), np.zeros((N_PIXELS, 82), np.int16)) is None
 
 
 def test_a_pixel_without_data_gets_no_signal(tmp_path):
     triplet = sst1m.patch_triplets()[150]                                                       # the three pixels of one patch are dead in the real camera
     path = write_real_raw_h5(tmp_path / "r.hdf5", n_events=3, off_pixels=tuple(triplet))
-    noise = RealNoise([path], seed=1)
+    noise = RealNoise([path], seed=1, simulated_charge_drop=1.0)
     signal = np.zeros((N_PIXELS, 82), np.int16); signal[triplet, 39:42] = [[50, 100, 50]] * 3
     alpha, moved = noise.merge("g.hdf5", 1, empty_waveform(), signal)
     np.testing.assert_array_equal(alpha[0][150], load_pool(path).alpha(noise.pair("g.hdf5", 1)[1])[150])    # as without the gamma
@@ -200,7 +200,7 @@ def test_a_pixel_without_data_gets_no_signal(tmp_path):
 
 
 def test_the_true_signal_mode_needs_the_pixel_table_with_the_right_number_of_pixels(real_files):
-    noise = RealNoise(real_files, signal="true-signal")
+    noise = RealNoise(real_files, signal="true-signal", simulated_charge_drop=1.0)
     with pytest.raises(ValueError, match="--true-signal"):
         noise.merge("g.hdf5", 1, empty_waveform(), None)
     with pytest.raises(ValueError, match="1296"):
@@ -208,7 +208,7 @@ def test_the_true_signal_mode_needs_the_pixel_table_with_the_right_number_of_pix
 
 
 def test_the_r0_mode_takes_the_signal_from_the_noise_free_waveform(real_files):
-    noise = RealNoise(real_files, signal="r0", seed=4)
+    noise = RealNoise(real_files, signal="r0", seed=4, simulated_charge_drop=1.0)
     waveform = (500 + pulse(peak=33, amplitude=80)).astype(np.uint16)[None]                      # a constant pedestal of 500 and a pulse
     pedestal = np.full(N_PIXELS, 500.0, np.float32)                                              # the one stored with the raw r0 of the simulation
     with pytest.raises(ValueError, match="needs the pedestal"):
@@ -225,7 +225,7 @@ def test_the_r0_mode_takes_the_signal_from_the_noise_free_waveform(real_files):
 
 
 def test_a_pulse_that_does_not_fit_is_cut_not_wrapped(real_files):
-    noise = RealNoise(real_files, target_sample=0, seed=4)                                    # the peak on the first sample: the sample before it falls out of the window
+    noise = RealNoise(real_files, target_sample=0, seed=4, simulated_charge_drop=1.0)                                    # the peak on the first sample: the sample before it falls out of the window
     triplet = sst1m.patch_triplets()[150]
     signal = np.zeros((N_PIXELS, 82), np.int16); signal[triplet, 39:42] = [[10, 20, 10]] * 3
     _, moved = noise.merge("g.hdf5", 3, empty_waveform(), signal)
@@ -266,7 +266,7 @@ def test_the_pool_does_not_take_an_empty_event_type_for_a_pedestal(tmp_path):
 def test_the_pools_are_kept_by_the_object_and_a_rewritten_file_replaces_its_pool(tmp_path):
     from triggerkit.data import real_noise
     path = write_real_raw_h5(tmp_path / "r.hdf5", n_events=4, seed=1)
-    noise = RealNoise([path])
+    noise = RealNoise([path], simulated_charge_drop=1.0)
     first = noise.pools()
     assert noise.pools() is first                                                                   # not looked up again for every gamma
     key = str(tmp_path / "r.hdf5")
@@ -278,9 +278,9 @@ def test_the_pools_are_kept_by_the_object_and_a_rewritten_file_replaces_its_pool
 
 
 def test_a_pulse_entirely_outside_the_window_is_skipped_not_put_on_pure_noise(real_files):
-    noise = RealNoise(real_files, target_sample=25, max_shift=0, seed=4)
+    noise = RealNoise(real_files, target_sample=25, max_shift=0, seed=4, simulated_charge_drop=1.0)
     assert noise.merge("g.hdf5", 1, empty_waveform(), pulse(peak=40)) is not None
-    far = RealNoise(real_files, target_sample=200, seed=4)                                           # the peak 175 samples after the end of the window
+    far = RealNoise(real_files, target_sample=200, seed=4, simulated_charge_drop=1.0)                                           # the peak 175 samples after the end of the window
     assert far.merge("g.hdf5", 1, empty_waveform(), pulse(peak=40)) is None
 
 
@@ -295,7 +295,7 @@ def test_the_integer_patch_signal_saturates_instead_of_wrapping():
 
 def test_a_pulse_wider_than_half_the_window_is_not_cut_by_the_pedestal_of_the_r0_mode(real_files):
     """The median of a pixel is the pedestal only while the pulse is shorter than half the window: a wide pulse made it eat the signal. The stored pedestal (0 here) removes nothing."""
-    noise = RealNoise(real_files, signal="r0", seed=4, target_sample=5)                              # the peak (the first of the equal samples) stays at sample 5: no shift, nothing leaves the window
+    noise = RealNoise(real_files, signal="r0", seed=4, target_sample=5, simulated_charge_drop=1.0)                              # the peak (the first of the equal samples) stays at sample 5: no shift, nothing leaves the window
     wide = np.zeros((1, N_PIXELS, 50), np.uint16); wide[0, 300, 5:45] = 30                          # 40 of 50 samples above 0: its median is 30
     _, moved = noise.merge("g.hdf5", 2, wide, None, np.zeros(N_PIXELS, np.float32))
     patch = int(sst1m.patch_of_pixel()[300])

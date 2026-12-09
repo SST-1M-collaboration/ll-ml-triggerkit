@@ -274,7 +274,7 @@ def test_merge_writes_each_gamma_in_every_orientation_on_different_real_events(t
     from triggerkit.tools import merge
 
     out = str(tmp_path / "m.hdf5")
-    n = merge.merge([SIMTEL], [FITS], out, signal="true-signal", true_signal=True, keep_simulated_alpha=True, max_events=12, progress_every=0, rotations=(0, 120, 240))
+    n = merge.merge([SIMTEL], [FITS], out, signal="true-signal", true_signal=True, keep_simulated_alpha=True, max_events=12, progress_every=0, rotations=(0, 120, 240), simulated_charge_drop=1.0)
     assert n == 12
     with tables.open_file(out) as h5:
         info, shower = h5.get_node("/merge/event/telescope/tel_001")[:], h5.get_node("/simulation/event/subarray/shower")[:]

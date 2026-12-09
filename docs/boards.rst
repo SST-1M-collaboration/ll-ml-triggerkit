@@ -158,7 +158,7 @@ What to choose depends on the noise you have:
 
 * **Real or triggerless noise**: the model sees every event, nothing is aligned. It is a model that runs ALONE, and its false-trigger rate is relative to the raw night sky. A ``Window`` is
   refused here: it is relative to a trigger time and these events have none. ``nsb_roll=True`` (default) is for the simulated triggerless noise; ``False`` for the real one (the example script).
-* **Real noise with gammas simulated WITHOUT noise**: ``RealNoise(files, signal="r0")`` with the gammas converted by ``triggerkit-convert --waveform r0``. The merge is the sum of the
+* **Real noise with gammas simulated WITHOUT noise**: ``RealNoise(files, simulated_charge_drop=0.970, signal="r0")`` with the gammas converted by ``triggerkit-convert --waveform r0``. The merge is the sum of the
   gamma's raw pixels (minus the pedestal stored with them) and a pedestal event of the real files, then the FADC of that event. The alignment is the one of ``RealNoise``: the peak of the
   gamma ALONE goes to ``target_sample``, whatever the noise. It is an alignment on the signal, NOT on a trigger time. In the deployed trigger the model sits after the TDSCAN and its window is
   placed on the TDSCAN trigger time, which is not at a fixed distance from the peak: a model trained this way has not seen that distribution (``max_shift`` only spreads the peak at random).
@@ -552,8 +552,8 @@ Things to keep in mind
 ----------------------
 
 * The gammas are merged on real noise from one of two kinds of file (:doc:`real_noise`): an ordinary simulation (with its noise) converted with ``--true-signal``, read with
-  ``RealNoise(noise, signal="true-signal")``, which is what the example script does; or a simulation WITHOUT NSB or electronic noise converted with ``--waveform r0``, read with
-  ``RealNoise(noise, signal="r0")``. For the second, change ``signal="true-signal"`` to ``signal="r0"`` in ``make_dataset``. In both cases ``true_image`` (the p.e. of each patch, for the board
+  ``RealNoise(noise, simulated_charge_drop=0.950, signal="true-signal")``, which is what the example script does; or a simulation WITHOUT NSB or electronic noise converted with ``--waveform r0``, read with
+  ``RealNoise(noise, simulated_charge_drop=0.970, signal="r0")``. For the second, change ``signal="true-signal"`` to ``signal="r0"`` in ``make_dataset``. In both cases ``true_image`` (the p.e. of each patch, for the board
   counts) is in the file as long as it is a simulation, whichever way it was converted.
 * Counting p.e. per board is a choice of the **training**. The statistics (:doc:`statistics`) are measured on events, firing when any board does: make the model an event model first
   (``BoardMax`` then a threshold, :doc:`statistics_examples`).
