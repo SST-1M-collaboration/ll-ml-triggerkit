@@ -24,6 +24,8 @@ Where to start
      - :doc:`merge`, :doc:`real_noise` (``RealNoise``: not validated yet, do not use for now)
    * - feed a training: files, labels, windows, targets
      - :doc:`dataset`
+   * - draw synthetic gammas, protons, muons and NSB without sim_telarray
+     - :doc:`synthetic` (protons and muons: known gaps)
    * - weight the showers by their photoelectrons, reject or catch a type of particle, follow a training
      - :doc:`training`
    * - train per FPGA board: the split of the camera, the n_pe window and the particles per board
@@ -48,6 +50,7 @@ Where to start
    night_report
    real_noise
    dataset
+   synthetic
    training
    boards
    statistics

@@ -6204,4 +6204,4 @@ viewer = ["PyQt5", "pyqtgraph"]
 [metadata]
 lock-version = "2.0"
 python-versions = ">=3.12,<3.14"
-content-hash = "80518a5932991a0f8e6e4e8649d0eec7e3b6ff2a44b4318427f3f0ee9d600b35"
+content-hash = "85579764dce64d6684fe9181fcef0defb7f437dc7d83ff5478a3a6d3780ee15a"

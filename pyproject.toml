@@ -12,6 +12,8 @@ packages = [{ include = "triggerkit", from = "src" }]
 python = ">=3.12,<3.14"
 numpy = ">=2.1"
 scipy = "*"
+# The synthetic NSB generator (triggerkit.synthetic.nsb). >= 0.61: the first numba that supports numpy 2.1.
+numba = ">=0.61"
 scikit-learn = "*"
 h5py = "*"
 hdf5plugin = "*"

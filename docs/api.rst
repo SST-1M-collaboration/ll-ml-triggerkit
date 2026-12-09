@@ -49,6 +49,7 @@ Camera, files and real data
    :recursive:
 
    triggerkit.camera
+   triggerkit.synthetic
    triggerkit.tools
    triggerkit.realdata
    triggerkit.viewer.core

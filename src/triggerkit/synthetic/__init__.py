@@ -1,0 +1,28 @@
+"""Synthetic events for the SST-1M trigger: gammas, protons and muons from statistical laws fitted on the simulation, and the night-sky background
+from the sim_telarray recipe, without running CORSIKA or sim_telarray.
+
+* :mod:`~triggerkit.synthetic.gammas`: :class:`GammaGenerator`, :class:`ShowerLaw`;
+* :mod:`~triggerkit.synthetic.protons`: :class:`ProtonGenerator`, :class:`ProtonLaw` (KNOWN GAPS, see the module);
+* :mod:`~triggerkit.synthetic.muons`: :class:`MuonGenerator`, :class:`MuonLaw` (KNOWN GAPS, see the module);
+* :mod:`~triggerkit.synthetic.nsb`: :class:`NsbGenerator`;
+* :mod:`~triggerkit.synthetic.measure`: the measurements the laws are fitted on, to refit them on another production.
+
+A shower generator gives the noise-free signal ``(432, 82)`` in ADC before the FADC clip (what ``true_signal_r0_alpha`` is in a converted simulation),
+the true p.e. per patch and a dict of what was drawn; the NSB generator gives the signed patch sums ``(432, 82)`` before the clip. One ``r0alpha``::
+
+    from triggerkit.synthetic import GammaGenerator, NsbGenerator
+    gammas, nsb = GammaGenerator(seed=1), NsbGenerator(seed=2)
+    signal, true_image, info = gammas.event()
+    r0alpha = np.clip(np.rint(nsb.event() + signal), 0, 255).astype(np.uint8)
+
+The laws fitted on ``dataset_hdf5_v1`` (2026-12-07 / 08) are shipped with the package and used by default. A generator draws one event at a time in
+one process; to fill a training stream, give each worker process its own generators and seeds (the NSB generator uses numba's process-wide random
+generator). Each module docstring says what was validated against the simulation, how, and what is not reproduced.
+"""
+from triggerkit.synthetic.gammas import GammaGenerator, KnownGapsWarning, Library, ShowerLaw
+from triggerkit.synthetic.muons import MuonGenerator, MuonLaw
+from triggerkit.synthetic.nsb import PATTERN_EVENTS, NsbGenerator
+from triggerkit.synthetic.protons import ProtonGenerator, ProtonLaw
+
+__all__ = ["GammaGenerator", "KnownGapsWarning", "Library", "MuonGenerator", "MuonLaw", "NsbGenerator", "PATTERN_EVENTS", "ProtonGenerator",
+           "ProtonLaw", "ShowerLaw"]

@@ -22,7 +22,7 @@ exclude_patterns = ["_build", "refonte_82_bins.md"]    # the French working plan
 
 # The API pages must build without a GPU stack: the heavy packages are replaced by mocks.
 autodoc_mock_imports = ["tensorflow", "keras", "keras_hexagdly", "hgq", "hls4ml", "ctapipe", "dl1_data_handler",
-                        "PyQt5", "pyqtgraph", "eventio", "protozfits", "sst1mpipe", "setproctitle", "sklearn"]
+                        "PyQt5", "pyqtgraph", "eventio", "protozfits", "sst1mpipe", "setproctitle", "sklearn", "numba"]
 autodoc_member_order = "bysource"
 numpydoc_show_class_members = False
 numpydoc_class_members_toctree = False
