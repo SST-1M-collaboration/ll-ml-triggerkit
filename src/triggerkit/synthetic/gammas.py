@@ -417,8 +417,8 @@ class GammaGenerator(ShowerGenerator):
         return cx + u * np.cos(psi) - v * np.sin(psi), cy + u * np.sin(psi) + v * np.cos(psi), t
 
     def event(self, t0=None):
-        """``(signal (432, 82) float32 ADC, true_image (432,) int32, info dict)`` of one synthetic gamma. ``info``: n_pe, the centre (cx, cy, cm),
-        the orientation psi, the p.e. of the core, every p.e. (drawn position ``x``, ``y``, ``pixel``, start ``time`` in samples, ``amplitude``;
+        """``(signal (432, 82) float32 ADC, true_image (432,) int32, info dict)`` of one synthetic gamma. ``info``: n_pe, the centre ``cx``, ``cy`` (cm),
+        the orientation ``psi``, the p.e. of the core, every p.e. (drawn position ``x``, ``y``, ``pixel``, start ``time`` in samples, ``amplitude``;
         the core first, then the halo), the 7 numbers (``p_<name>``).
 
         ``t0``: where the event is in the 82 samples. None (default): drawn by the law, as in the production (median start of the p.e. around

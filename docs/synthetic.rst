@@ -14,41 +14,220 @@ event for every step instead of reading files.
    :mod:`triggerkit.synthetic.muons` before using them. Creating a :class:`~triggerkit.synthetic.ProtonGenerator` or a
    :class:`~triggerkit.synthetic.MuonGenerator` emits a :class:`~triggerkit.synthetic.KnownGapsWarning` that says the same.
 
-What a generator gives
-----------------------
+One event in five lines
+-----------------------
 
-A shower generator (:class:`~triggerkit.synthetic.GammaGenerator`, :class:`~triggerkit.synthetic.ProtonGenerator`,
-:class:`~triggerkit.synthetic.MuonGenerator`) gives, for each ``event()``:
-
-* the noise-free signal ``(432, 82)`` float32 in ADC, per patch, BEFORE the FADC clip: the same thing as ``true_signal_r0_alpha`` in a converted
-  simulation (``triggerkit-convert --true-signal``), on the same time axis (the p.e. start around sample 19.5);
-* the true p.e. per patch ``(432,)`` int32 (``true_image``);
-* a dict of what was drawn (n_pe, position, orientation, the numbers of the law, and every p.e.: ``pixel``, start ``time``, ``amplitude``).
-
-By default the event sits where the production put it: the p.e. start around sample 19.5 (gammas 5-95 % 15.9-20.8, protons 15.7-21.7, muons
-19.0-19.9). ``event(t0=...)`` places it elsewhere: all the p.e. move together so that the median of their start times is ``t0`` (samples, may be
-fractional), the delays inside the shower are kept, and what falls outside the 82 samples is cut. The other draws are the same with or without
-``t0``.
-
-:class:`~triggerkit.synthetic.NsbGenerator` gives the signed patch sums ``(432, 82)`` int16 of a noise event, before the clip. Adding the two,
-rounding and clipping gives an ``r0alpha``:
+A shower generator gives the noise-free light of one shower, the NSB generator gives one noise event; their sum, rounded and clipped, is an
+``r0alpha`` event like the one of a converted simulation:
 
 .. code-block:: python
 
    import numpy as np
-   from triggerkit.synthetic import GammaGenerator, NsbGenerator, PATTERN_EVENTS
+   from triggerkit.synthetic import GammaGenerator, NsbGenerator
 
    gammas, nsb = GammaGenerator(seed=1), NsbGenerator(seed=2)
-   events = []
-   for i in range(10_000):
-       if i and i % PATTERN_EVENTS == 0:
-           nsb.new_pattern()                     # new efficiency, gain and pedestal per pixel: a new sim_telarray run
-       signal, true_image, info = gammas.event()
-       events.append(np.clip(np.rint(nsb.event() + signal), 0, 255).astype(np.uint8))
+   signal, true_image, info = gammas.event()             # the gamma, without noise
+   r0alpha = np.clip(np.rint(nsb.event() + signal), 0, 255).astype(np.uint8)     # (432, 82) uint8
 
-The laws fitted on ``dataset_hdf5_v1`` (2026-12-07 / 08) are shipped with the package and are the default; ``law=`` takes another one
-(``ShowerLaw.load(path)``, ``ProtonLaw.load(path)``, ``MuonLaw.load(path)``). A generator works in one process; for a training stream, start
-worker processes and give each its own generators and seeds (the NSB generator uses numba's random generator, which is global to a process).
+The two sections below say what each array holds, then :ref:`synthetic-stream` puts the generators in a training stream.
+
+The NSB generator
+-----------------
+
+``NsbGenerator(seed=None).event()`` returns the **signed patch sums** of one noise event: ``(432, 82)`` int16, one row per patch, one column
+per 4 ns sample. For each of the 1296 pixels it draws the photoelectrons of the night sky (0.120 p.e./ns, the rate of the sim_telarray
+configuration), adds the single-p.e. pulse of each one, removes the mean NSB level (the pedestal the trigger subtracts contains it), adds the
+electronic noise (1.2 ADC per sample), truncates to an integer and adds the fractional part of the pedestal of the pixel. Then the three pixels of
+a patch are summed. The values are signed (they go below zero) and not clipped: the FADC clip to [0, 255] comes after the shower is added. The
+module docstring (:mod:`triggerkit.synthetic.nsb`) gives the recipe line by line, with the sim_telarray file and parameter of each step.
+
+On its own, ``np.clip(nsb.event(), 0, 255).astype(np.uint8)`` is a noise-only ``r0alpha``: the NSB class of a training.
+
+**The pixel pattern and** ``new_pattern()``. Three numbers of each pixel do not change from one event to the next in sim_telarray: they are drawn
+once per simulation run.
+
+* its relative efficiency (Gaussian, 3 % spread): how many NSB p.e. it sees;
+* its relative gain (Gaussian, 1.6 % spread): how many ADC one p.e. gives;
+* the fractional part of its pedestal (uniform in [0, 1) plus a small Gaussian): a constant of up to one ADC that every sample of the pixel
+  carries.
+
+Together they are the *pattern* of the camera. The pattern sets, for example, the mean of each patch: 1.5 ADC on average, with a spread of 0.67
+ADC between patches. ``NsbGenerator`` draws one pattern when it is created and keeps it: ``event()`` never changes it, so every event of one
+generator comes from the same "run". ``new_pattern()`` draws a new pattern (new efficiency, gain and pedestal constant for every pixel): the next
+events come from a new run. The simulated NSB of a production mixes many runs. A training stream that never calls ``new_pattern()`` shows the
+network a single camera, whose fixed patch offsets it could learn. Call ``new_pattern()`` every ``PATTERN_EVENTS`` events (2000, the value used
+in the trainings of 2026-12) to mix runs as a production does. Calling it does not restart the random stream.
+
+**Seeds and processes.** ``seed`` takes anything ``numpy.random.default_rng`` takes. It sets the patterns, the Poisson numbers of p.e. (numba's
+generator) and the times, amplitudes and noise (a splitmix64 state of the generator). numba's generator is global to a process: two
+``NsbGenerator`` in one process share it, and creating the second one reseeds it. Give each worker process its own generator. One event takes
+about 2 ms on one core.
+
+The shower generators
+---------------------
+
+:class:`~triggerkit.synthetic.GammaGenerator`, :class:`~triggerkit.synthetic.ProtonGenerator` and :class:`~triggerkit.synthetic.MuonGenerator`
+share their arguments and their output:
+
+* ``law``: the statistical law to draw from. None (default): the law shipped with the package, fitted on ``dataset_hdf5_v1`` (2026-12-07 / 08);
+  otherwise ``ShowerLaw.load(path)``, ``ProtonLaw.load(path)`` or ``MuonLaw.load(path)`` (see :ref:`synthetic-refit`);
+* ``seed``: anything ``numpy.random.default_rng`` takes; the same seed gives the same events;
+* ``spe``: True (default) draws the amplitude of each p.e. from the single-p.e. spectrum of the production (mean 1, with its cross-talk tail);
+  False gives every p.e. an amplitude of exactly 1.
+
+``event(t0=None)`` returns a tuple ``(signal, true_image, info)``:
+
+``signal``
+   ``(432, 82)`` float32, ADC per patch and per sample, noise-free and before the FADC clip: the same thing as ``true_signal_r0_alpha`` in a
+   simulation converted with ``triggerkit-convert --true-signal``. Each p.e. adds ``amplitude x pulse(sample - time)`` to the patch of its pixel;
+   the pulse is the sim_telarray template, scaled and placed on the mean response of a patch to one p.e. measured in the production. There is no
+   pedestal and no noise in it: add an NSB event.
+
+``true_image``
+   ``(432,)`` int32, the true number of p.e. per patch: the p.e. of ``info["pixel"]`` counted per patch. It counts every p.e. of the event, also
+   one whose pulse falls outside the 82 samples when ``t0`` pushes the event to an edge.
+
+``info``
+   A dict of what was drawn: the numbers of the event, and every p.e. The keys depend on the kind; the tables below list them. Times are in
+   samples (sample ``k`` = 4k to 4k + 4 ns of the 82-sample window, the axis of ``signal``), positions in cm in the camera frame of
+   :func:`triggerkit.camera.sst1m.pixel_positions`, angles in radians.
+
+**Every p.e.**, in all three kinds. The three arrays have one entry per p.e., in the same order, and their length is ``info["npe"]``:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 82
+
+   * - Key
+     - Content
+   * - ``npe``
+     - the number of p.e. in the camera (int); ``true_image.sum()`` is the same number
+   * - ``pixel``
+     - ``(npe,)`` int, the pixel id (0-1295) each p.e. landed on; :func:`triggerkit.camera.sst1m.patch_of_pixel` gives its patch
+   * - ``time``
+     - ``(npe,)`` float, the start time of the pulse of each p.e. (samples, fractional); after the shift of ``t0`` when ``t0`` is given
+   * - ``amplitude``
+     - ``(npe,)`` float, the amplitude of each p.e. in p.e. (mean 1; all 1 with ``spe=False``): the pulse it adds is scaled by it
+
+**Gammas** (:meth:`GammaGenerator.event <triggerkit.synthetic.GammaGenerator.event>`). A gamma image is a CORE, a skewed ellipse with a time
+gradient along its major axis, and a HALO, the light around it (module docstring of :mod:`triggerkit.synthetic.gammas`). The p.e. arrays list the
+core first, then the halo:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 82
+
+   * - Key
+     - Content
+   * - ``cx``, ``cy``
+     - the centre of the core (cm), uniform over the camera
+   * - ``psi``
+     - the orientation of the major axis (rad), uniform
+   * - ``n_core``
+     - the number of p.e. drawn in the core (the first ``n_core`` entries of the p.e. arrays); the rest is the halo
+   * - ``x``, ``y``
+     - ``(npe,)`` float, the drawn position of each p.e. (cm) before it is assigned to the nearest pixel
+   * - ``p_core_share``
+     - share of the p.e. in the core (0-1)
+   * - ``p_length``, ``p_width``
+     - rms length and width of the core along and across its major axis (cm)
+   * - ``p_skew``
+     - skewness of the core along its major axis
+   * - ``p_t0``
+     - start time of the core at its centre (samples), as drawn by the law; NOT moved by ``t0`` (``info["time"]`` is)
+   * - ``p_grad``
+     - time gradient along the major axis (samples per cm)
+   * - ``p_sig_t``
+     - time spread of the core p.e. around the gradient (samples)
+
+The seven ``p_*`` are the numbers the law draws given n_pe (:class:`~triggerkit.synthetic.ShowerLaw`, ``NAMES``).
+
+**Protons** (:meth:`ProtonGenerator.event <triggerkit.synthetic.ProtonGenerator.event>`). A proton image is a MAIN island, K - 1 SATELLITE
+islands and DIFFUSE light; an island is a connected group of pixels of >= 1 p.e. each, holding >= 3 p.e. in all (module docstring of :mod:`triggerkit.synthetic.protons`). The
+p.e. arrays list the main island, then the satellites in the order of ``sat_counts``, then the diffuse light:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 82
+
+   * - Key
+     - Content
+   * - ``n_islands``
+     - K, the number of islands drawn (main + satellites); 0 for an image without any island (all its light diffuse)
+   * - ``main``
+     - p.e. in the main island (0 without island)
+   * - ``sat_counts``
+     - list of the p.e. of each satellite, in decreasing order of drawn share (empty without satellite)
+   * - ``diffuse``
+     - p.e. of the diffuse light; ``main + sum(sat_counts) + diffuse == npe``
+
+The proton info gives no position or orientation: the main island is placed like a gamma core (centre uniform over the camera, orientation
+uniform), but these numbers are not returned.
+
+**Muons** (:meth:`MuonGenerator.event <triggerkit.synthetic.MuonGenerator.event>`). A muon image is the Cherenkov ring of the muon, whole or an
+arc, blurred by the optics (module docstring of :mod:`triggerkit.synthetic.muons`):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 82
+
+   * - Key
+     - Content
+   * - ``energy``
+     - muon energy (GeV)
+   * - ``offset``
+     - angle between the muon direction and the optical axis (rad)
+   * - ``rho``
+     - impact distance / mirror radius; above 1 the muon passes outside the mirror and the image is an arc
+   * - ``phi0``
+     - azimuth of the impact point (rad): the side of the ring that gets the most light
+   * - ``cx``, ``cy``
+     - centre of the ring (cm): the camera image of the muon direction
+   * - ``radius``
+     - radius of the ring (cm): the Cherenkov angle at that energy times the focal scale, times a ratio drawn by the law
+   * - ``spread``
+     - Gaussian width of the blur of the light around the ring (cm)
+
+**Placing the event in time:** ``t0``. By default the event sits where the production put it: the median start of its p.e. is around sample 19.5
+(5-95 %: gammas 15.9-20.8, protons 15.7-21.7, muons 19.0-19.9). ``event(t0=...)`` places it elsewhere. All the p.e. move together so that the
+median of their start times is ``t0`` (samples, may be fractional), and the delays inside the shower are kept. The pulse of a p.e. lasts about 16
+samples; what falls outside samples 0-81 is cut from ``signal``, and ``true_image`` still counts it. The other draws are the same with or without
+``t0``: ``event()`` and ``event(t0=30)`` from the same seed give the same pixels, amplitudes and true image, shifted in time.
+
+**Protons and muons warn.** Creating a :class:`~triggerkit.synthetic.ProtonGenerator` or a :class:`~triggerkit.synthetic.MuonGenerator` emits a
+:class:`~triggerkit.synthetic.KnownGapsWarning` that names the validated range and the gaps (see the table below). Once you have read it:
+``warnings.filterwarnings("ignore", category=KnownGapsWarning)``.
+
+.. _synthetic-stream:
+
+A training stream
+-----------------
+
+Each event is new, so a training can draw a fresh batch at every step instead of reading files. A sketch with the four classes of the trigger
+trainings (gamma on NSB, NSB only, proton on NSB, muon on NSB), a new NSB pattern every ``PATTERN_EVENTS`` events, and one set of generators per
+worker process:
+
+.. code-block:: python
+
+   import numpy as np
+   from triggerkit.synthetic import PATTERN_EVENTS, GammaGenerator, MuonGenerator, NsbGenerator, ProtonGenerator
+
+   def worker(seed, n_events):
+       """Yields (r0alpha (432, 82) uint8, label): 0 = NSB only, 1 = gamma, 2 = proton, 3 = muon."""
+       rng = np.random.default_rng(seed)
+       nsb = NsbGenerator(seed=seed)
+       showers = {1: GammaGenerator(seed=seed + 1), 2: ProtonGenerator(seed=seed + 2), 3: MuonGenerator(seed=seed + 3)}
+       for i in range(n_events):
+           if i and i % PATTERN_EVENTS == 0:
+               nsb.new_pattern()                       # a new sim_telarray "run": new efficiency, gain and pedestal per pixel
+           noise = nsb.event()
+           label = int(rng.integers(4))
+           signal = showers[label].event()[0] if label else 0.0
+           yield np.clip(np.rint(noise + signal), 0, 255).astype(np.uint8), label
+
+Run one ``worker`` per process (``multiprocessing``, or a ``tf.data`` / PyTorch loader with worker processes), each with its own seed: numba's
+generator is global to a process, so two ``NsbGenerator`` must not share one. Draw ``t0`` and pass it to ``event(t0=...)`` to move the events in
+the window. The protons and muons have known gaps: read the table below before using them as a background class.
 
 What was validated
 ------------------
@@ -85,6 +264,8 @@ All against the simulated events of ``dataset_hdf5_v1``, on files never used by 
 The training test used for protons and muons: the same hex CNN trained to keep the gammas and reject the NSB, the protons and the muons, once with
 simulated protons and muons, once with synthetic ones, everything else identical; both judged on the same simulated test protons and muons. One
 seed each (60 and 25 epochs).
+
+.. _synthetic-refit:
 
 Refitting a law on another production
 --------------------------------------

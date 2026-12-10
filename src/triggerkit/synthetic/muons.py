@@ -215,7 +215,7 @@ class MuonGenerator(ShowerGenerator):
 
     def event(self, t0=None):
         """``(signal (432, 82) float32 ADC, true_image (432,) int32, info dict)`` of one synthetic muon. ``info``: n_pe, energy (GeV), offset (rad),
-        rho, phi0, the ring centre (cx, cy, cm), radius and spread (cm), and every p.e. (``pixel``, ``time``, ``amplitude``).
+        rho, phi0, the ring centre ``cx``, ``cy``, radius and spread (cm), and every p.e. (``pixel``, ``time``, ``amplitude``).
 
         ``t0``: where the event is in the 82 samples. None (default): drawn by the law, as in the production (median start of the p.e. around
         sample 19.5, 5-95 % 19.0-19.9). A number: all the p.e. moved together so that the median of their start times is ``t0`` (samples, may be

@@ -136,7 +136,11 @@ class NsbGenerator:
         self.new_pattern()
 
     def new_pattern(self):
-        """Draw a new efficiency, gain and pedestal constant for every pixel (a new sim_telarray run)."""
+        """Draw a new efficiency, gain and pedestal constant for every pixel (a new sim_telarray run).
+
+        sim_telarray draws these three numbers once per run, so every event of one run shares them: they set, among others, the mean of each patch
+        (spread 0.67 ADC between patches). :meth:`event` never changes them; call this every ``PATTERN_EVENTS`` events to mix runs in a stream as a
+        production does. It does not restart the random stream."""
         rng = self.rng
         self.qe = np.clip(rng.normal(1.0, QE_VARIATION, sst1m.N_PIXELS), 0.5, None)
         self.gain = rng.normal(1.0, GAIN_VARIATION, sst1m.N_PIXELS)
