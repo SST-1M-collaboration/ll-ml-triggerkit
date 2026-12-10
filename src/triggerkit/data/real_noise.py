@@ -27,6 +27,118 @@ only those: 871 events, 68.5 MB for a night)::
 ``r0alpha`` and ``true_signal_r0_alpha`` are never merged (a real ``r0alpha`` is clipped at 0 by the FPGA: the noise below 0 is lost, an addition could not be exact); to write the merged events in a file, use
 ``triggerkit-merge``.
 
+The merge, step by step
+-----------------------
+Notation: ``i`` a pixel (1296), ``t`` a sample of the real window (50), ``p`` a patch (432, 3 pixels each). For one simulated shower and the real pedestal event it is paired with::
+
+    s_i(t)   the signal of the shower alone, in ADC above the pedestal, in the window of the simulation
+    R_i(t)   the raw ADC of the real pedestal event (0..4095): electronic baseline + night-sky background + electronic noise
+    b_i      the baseline the camera stored with that real event
+    v_i      the variance (ADC²) of pixel i in the chunk of 100 pedestal events that holds the real event
+
+1. The signal of the shower. With ``signal="true-signal"`` it is rebuilt from the photoelectrons of the simulation (:mod:`triggerkit.camera.true_signal`)::
+
+       s_i(t) = rint( g_i x FADC_AMPLITUDE x sum over the p.e. j of pixel i of  a_j x pulse(t - t_j) )
+
+   ``FADC_AMPLITUDE`` is the gain of the simulation (ADC per p.e. at the peak of the pulse: 6.68 for the "low" tuning, 6.57 for ``NSBmed4``), ``g_i`` the relative gain of the pixel (``1 / flat_fielding``, mean 1,
+   1.6 % rms), ``a_j`` a draw of the single-p.e. spectrum of the simulation (mean about 1) and ``t_j`` the time of the p.e. With ``signal="r0"`` it is the raw ADC of a noise-free simulation minus its stored
+   pedestal, ``s_i(t) = r0_i(t) - pedestal_i``: the same quantity, written by sim_telarray itself. In both cases the signal already holds the response of the SIMULATED camera: its gain (``FADC_AMPLITUDE``),
+   its PDE (the QE file: it sets how many p.e. there are), its optical crosstalk and its charge resolution (both in the single-p.e. spectrum, a Borel distribution). None of these is modelled again here.
+
+2. The time. The signal is moved by a whole number of samples (no interpolation, a part that leaves the window is cut)::
+
+       shift   = target_sample - argmax over t of ( sum over i of s_i(t) ) + a random integer in [-max_shift, max_shift]
+       s'_i(t) = s_i(t - shift)                     # 0 where the simulation has no sample
+
+3. The voltage drop (:mod:`triggerkit.camera.voltage_drop`). The simulation has the response of ONE NSB level, the real event that of its own sky. The signal of each pixel is scaled to the sky of the real event::
+
+       B(v)     = baseline shift (ADC) of the telescope at the variance v         # the spline of sst1mpipe's SiPMVoltageDropModel
+       c(v)     = 1 + (gain_drop_slope + pde_drop_slope) x B(v)                   # the charge drop: gain AND PDE
+       k_i      = c(v_i) / simulated_charge_drop
+       s''_i(t) = k_i x s'_i(t)
+
+   The two slopes are the relative loss of gain and of PDE per ADC of baseline shift (telescope 22: -0.00118 and -0.000663; telescope 21: -0.00487 and -0.00317). Example, telescope 22 at 300 MHz:
+   ``v`` = 53.5 ADC², ``B`` = 26.9 ADC, gain x 0.968, PDE x 0.982, ``c`` = 0.950; with a simulation tuned for 177 MHz (``simulated_charge_drop`` = 0.970), ``k`` = 0.950 / 0.970 = 0.979. ``simulated_charge_drop``
+   is ``c`` at the NSB level the simulation was tuned for (1.0 for nominal, dark, parameters): dividing by it takes the simulated drop out before the real one is put in. The gain and the PDE are NOT applied
+   separately: one factor multiplies the amplitude. That is exact for the gain; for the PDE it gives the right MEAN charge, but a lower PDE means FEWER photoelectrons, which are not removed, so the
+   fluctuations of a faint signal are a little too small.
+
+4. The addition, on the raw pixels and BEFORE the FADC::
+
+       M_i(t) = clip( rint( R_i(t) + s''_i(t) ), 0, 4095 )                      # R_i(t) alone for a pixel the camera flagged without data
+
+   The noise is never scaled: ``R`` is real, it already has the gain, the PDE and the crosstalk of its sky. Only the shower is.
+
+5. The FADC of sst1mpipe (``TriggerEmulator._compute_trigger_traces``), with the baseline of the REAL event::
+
+       alpha_p(t) = clip( sum over the 3 pixels i of patch p of  min( M_i(t) - floor(b_i), 4095 ),  0, 255 )
+
+   This is what the trigger reads (432 patches x 50 samples, 0..255). It is not linear (the clip at 0 hides a negative noise, the clip at 255 saturates a bright patch): that is why the sum is made on
+   the pixels and not on the patches. The target of a batch (``true_signal``) is the scaled shower alone: ``sum over the 3 pixels of patch p of rint( s''_i(t) )``, with no clip.
+
+What is NOT in these formulas: the optical crosstalk is not rescaled (it also falls with the voltage, so the simulated signal keeps 5 to 8 % too much charge under a bright sky, C. Alispach); the
+shape of the pulse and the times are unchanged; the factor of a pixel is that of a chunk of 100 pedestal events, not of the event; ``n_pe`` and the other features stay those of the simulation
+(they are not multiplied by ``k``).
+
+Example: training and validation sets merged on the fly
+-------------------------------------------------------
+The case: gammas simulated WITHOUT noise (no NSB, no electronic noise) with the "low" tuning of the camera (TEL2, 177 MHz: ``...NSBno.simtel.gz``), and real pedestal events from the FITS files
+of a night. Two conversions with ``triggerkit-convert``, once per file, then nothing else is written::
+
+    # 1. the real noise: the pedestal events of each FITS file, as raw pixels (68.5 MB for a file of 871 pedestal events)
+    for f in /data/real/SST1M2_20260121_*.fits.fz; do
+        triggerkit-convert --to-process-file "$f" --output-hdf5-file "noise/$(basename "$f" .fits.fz).hdf5" --waveform r0 --no-emulated --pedestal-only
+    done
+
+    # 2. the noise-free gammas: their raw r0 (it IS the signal, on a constant pedestal that is stored with it)
+    for f in /data/sim/gamma_*.NSBno.simtel.gz; do
+        triggerkit-convert --to-process-file "$f" --output-hdf5-file "gammas/$(basename "$f" .simtel.gz).hdf5" --waveform r0
+    done
+
+Then, in Python::
+
+    from glob import glob
+    from triggerkit.cascade import Fixed
+    from triggerkit.camera import voltage_drop
+    from triggerkit.data import RealNoise, Simulation, TriggerDataset
+
+    c_low = voltage_drop.charge_drop_at_rate(22, 177)             # 0.970: the charge drop already in a simulation tuned for TEL2 at 177 MHz (1.0 for nominal parameters)
+    noise = RealNoise(sorted(glob("noise/*.hdf5")),
+                      simulated_charge_drop=c_low, signal="r0",   # "r0": the signal is the raw r0 of the noise-free simulation minus its stored pedestal
+                      target_sample=25, max_shift=0, seed=1337)   # the peak of every gamma at sample 25 of the 50 real ones
+    sim = Simulation(gamma=sorted(glob("gammas/*.hdf5")), nsb=noise)
+    dataset = TriggerDataset(
+        sim, batch_size=64, tel_id_only=1, seed=1337,
+        percent_validation=0.2,                                   # 20 % of the gamma FILES go to the validation
+        split_nsb=True,                                           # ... and 20 % of the noise FILES: a validation gamma never sits on a pedestal event the training saw (5 noise files at least)
+        window=Fixed(17, 16),                                     # samples 17..32 of the 50: 16 samples around target_sample
+        nsb_roll=False,                                           # a roll would touch the NSB rows only, never the merged gammas
+        load_ram=False)
+    train_ds, val_ds = dataset.train_val_datasets()               # tf.data pipelines
+    for features, label in train_ds.take(1):
+        features["waveform"]                                      # (64, 1, 432, 16) uint16, 64 events x 432 patches x 16 samples: label 1 = a gamma merged on a real pedestal event, label 0 = a real pedestal event alone
+
+Every gamma is merged when its batch is read (steps 1 to 5 above), always with the same pedestal event for a given ``seed``; the label 0 rows are the pedestal events of the same split, through the
+same FADC. A real file with no usable chunk is refused and the pedestal events of a dropped chunk give a warning (see "Limits"). For an ordinary simulation (with NSB and noise), convert the gammas with
+``--true-signal`` instead, pass ``signal="true-signal"`` and the charge drop of ITS tuning (0.950 for ``NSBmed4``). A full training script, with protons and muons: ``examples/train_realnoise.py``.
+
+The same merge written in a file: ``triggerkit-merge``
+------------------------------------------------------
+For the same case, ``triggerkit-merge`` does steps 1 to 5 once and writes the merged gammas in ONE HDF5 file (nothing has to be converted first: it reads the simtel files, and the real files as
+FITS or as the converted ``noise/*.hdf5`` above)::
+
+    triggerkit-merge --simulated-charge-drop 0.970 --signal r0 \\
+        --simtel /data/sim/gamma_*.NSBno.simtel.gz \\
+        --real /data/real/SST1M2_20260121_*.fits.fz \\
+        --output-hdf5-file gammas_on_real.hdf5 \\
+        --seed 1337 --true-signal
+
+``--seed`` draws the pedestal event of each gamma at random among the usable ones (without it they are paired in order); ``--true-signal`` also writes the scaled gamma alone (the target; with ``--signal r0`` a warning says that it is derived from the ``r0``, not rebuilt from the photoelectrons). The file is
+read as a gamma file (``Simulation(gamma=["gammas_on_real.hdf5"], ...)``), holds the chunk of each event (``real_chunk``) and the table ``/merge/pedestal_chunks/tel_001`` (variance and charge drop of
+each pixel per chunk), from which the factor ``k`` of every event can be read again (:mod:`triggerkit.camera.voltage_drop`, "How to use it"). Which one to use: ``RealNoise`` when the same gammas must
+meet several nights or seeds without storing them again, and for a split of the noise files; ``triggerkit-merge`` for a fixed file to keep, to share or to look at event by event. All its options:
+``docs/merge.rst``.
+
 What a batch holds
 ------------------
 * The NSB events (label 0) are the pedestal events of the real files themselves, through the FADC: random triggers, real night-sky background with no trigger bias.
