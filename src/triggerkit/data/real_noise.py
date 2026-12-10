@@ -97,10 +97,14 @@ Example: the same merge written in a file
         --output-hdf5-file gammas_on_real.hdf5 \
         --seed 1337 --true-signal
 
+    # or with the real files converted first (the ``noise/*.hdf5`` above): the same command with
+        --real noise/*.hdf5
+
     sim = Simulation(gamma=["gammas_on_real.hdf5"], ...)
     chunks = h5.root.merge.pedestal_chunks.tel_001.read()       # variance and charge_drop per pixel and chunk; an event names its chunk by (real_file, real_chunk)
 
-Options and tables: ``docs/merge.rst``. ``r0alpha`` is never merged (the FPGA clips it at 0: the noise below 0 is lost).
+The simulated side is always the simtel files (showers converted to HDF5 are not read by ``triggerkit-merge``: with both sides converted, the merge is ``RealNoise``).
+Options and tables: ``docs/merge.rst``; the formulas typeset: ``docs/real_noise.rst``. ``r0alpha`` is never merged (the FPGA clips it at 0: the noise below 0 is lost).
 
 Rules
 -----

@@ -12,6 +12,7 @@ extensions = [
     "sphinx.ext.autosummary",
     "sphinx.ext.viewcode",
     "sphinx.ext.intersphinx",
+    "sphinx.ext.mathjax",                  # the formulas of real_noise.rst
     "numpydoc",
     "sphinx_togglebutton",
 ]

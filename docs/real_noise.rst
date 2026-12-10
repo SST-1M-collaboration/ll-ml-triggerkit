@@ -12,54 +12,92 @@ read. Nothing is written; :doc:`merge` writes the same merge in a file (last exa
 The merge
 ---------
 
-``i``: pixel (1296), ``t``: sample (50, the real window), ``p``: patch (432, 3 pixels).
+Notation: :math:`i` a pixel (1296), :math:`t` a sample (50, the real window), :math:`p` a patch (432, 3 pixels each).
 
-.. code-block:: text
+.. list-table::
+   :widths: 12 88
 
-   s_i(t)   signal of the shower alone, ADC above the pedestal
-   R_i(t)   raw ADC of the real pedestal event (baseline + NSB + electronic noise)
-   b_i      baseline stored by the camera with the real event
-   v_i      variance (ADC²) of pixel i in the chunk of 100 pedestal events of the real event
+   * - :math:`s_i(t)`
+     - signal of the shower alone, in ADC above the pedestal
+   * - :math:`R_i(t)`
+     - raw ADC of the real pedestal event (baseline + NSB + electronic noise)
+   * - :math:`b_i`
+     - baseline stored by the camera with the real event
+   * - :math:`v_i`
+     - variance (ADC²) of pixel :math:`i` in the chunk of 100 pedestal events of the real event
 
-   # 1. signal (it already holds the gain, the PDE and the crosstalk of the SIMULATED camera)
-   signal="true-signal":  s_i(t) = rint( g_i x FADC_AMPLITUDE x sum_j a_j x pulse(t - t_j) )     # j: the p.e. of pixel i
-   signal="r0":           s_i(t) = r0_i(t) - pedestal_i                                          # raw r0 of a noise-free simulation, its stored pedestal
+**1. The signal.** It already holds the gain, the PDE and the crosstalk of the SIMULATED camera. With ``signal="true-signal"`` it is rebuilt from the photoelectrons
+:math:`j` of the pixel (charge :math:`a_j`, time :math:`t_j`), with the gain :math:`A` = ``FADC_AMPLITUDE`` and the relative gain :math:`g_i` of the pixel:
 
-   # 2. time: whole samples, no interpolation, what leaves the window is cut
-   shift   = target_sample - argmax_t( sum_i s_i(t) ) + randint(-max_shift, max_shift)
-   s'_i(t) = s_i(t - shift)
+.. math::
 
-   # 3. voltage drop (sst1mpipe SiPMVoltageDropModel)
-   B(v)  = baseline shift (ADC) at the variance v                      # spline of the telescope (21 or 22)
-   c(v)  = 1 + (gain_drop_slope + pde_drop_slope) x B(v)               # charge drop = gain AND PDE; NaN out of the range of the spline
-   k_i   = c(v_i) / simulated_charge_drop
+   s_i(t) = \operatorname{rint}\Big( g_i \, A \sum_{j \in i} a_j \, \mathrm{pulse}(t - t_j) \Big)
 
-   # 4. addition on the raw pixels, BEFORE the FADC (the real noise is never scaled)
-   M_i(t) = clip( rint( R_i(t) + k_i x s'_i(t) ), 0, 4095 )            # R_i(t) alone for a pixel flagged without data
+With ``signal="r0"`` it is the raw ``r0`` of a noise-free simulation minus its stored pedestal:
 
-   # 5. FADC of sst1mpipe (TriggerEmulator._compute_trigger_traces), baseline of the REAL event
-   alpha_p(t)       = clip( sum_{i in p} min( M_i(t) - floor(b_i), 4095 ), 0, 255 )      # features["waveform"]
-   true_signal_p(t) = sum_{i in p} rint( k_i x s'_i(t) )                                 # features["true_signal"], with targets=("class", "true_signal")
+.. math::
+
+   s_i(t) = \mathrm{r0}_i(t) - \mathrm{pedestal}_i
+
+**2. The time.** Whole samples, no interpolation; what leaves the window is cut. :math:`u` is a random integer in :math:`[-\mathrm{max\_shift}, \mathrm{max\_shift}]`:
+
+.. math::
+
+   \Delta = t_\mathrm{target} - \underset{t}{\operatorname{arg\,max}} \sum_i s_i(t) + u
+   \qquad\qquad
+   s'_i(t) = s_i(t - \Delta)
+
+**3. The voltage drop** (sst1mpipe ``SiPMVoltageDropModel``). The variance of a pixel, from the std :math:`\sigma_{i,e}` of the samples of each of the :math:`N` pedestal
+events :math:`e` of the chunk; then the baseline shift :math:`B(v)` (ADC, the spline of the telescope), the charge drop :math:`c` (gain AND PDE, with their slopes
+:math:`\beta_\mathrm{gain}` and :math:`\beta_\mathrm{PDE}`) and the factor :math:`k_i` (:math:`c_\mathrm{sim}` = ``simulated_charge_drop``):
+
+.. math::
+
+   v_i = \Big( \frac{1}{N} \sum_{e=1}^{N} \sigma_{i,e} \Big)^2
+   \qquad
+   c(v) = 1 + (\beta_\mathrm{gain} + \beta_\mathrm{PDE}) \, B(v)
+   \qquad
+   k_i = \frac{c(v_i)}{c_\mathrm{sim}}
+
+:math:`c` is not defined out of the range of the spline: the chunk is then dropped (*Rules*).
+
+**4. The addition**, on the raw pixels and BEFORE the FADC. The real noise is never scaled; a pixel flagged without data keeps :math:`R_i(t)` alone:
+
+.. math::
+
+   M_i(t) = \operatorname{clip}\big( \operatorname{rint}( R_i(t) + k_i \, s'_i(t) ),\ 0,\ 4095 \big)
+
+**5. The FADC** of sst1mpipe (``TriggerEmulator._compute_trigger_traces``), with the baseline of the REAL event. :math:`\alpha_p` is ``features["waveform"]``,
+:math:`T_p` is ``features["true_signal"]`` (with ``targets=("class", "true_signal")``):
+
+.. math::
+
+   \alpha_p(t) = \operatorname{clip}\Big( \sum_{i \in p} \min\big( M_i(t) - \lfloor b_i \rfloor,\ 4095 \big),\ 0,\ 255 \Big)
+   \qquad
+   T_p(t) = \sum_{i \in p} \operatorname{rint}\big( k_i \, s'_i(t) \big)
 
 .. list-table::
    :widths: 25 75
 
-   * - ``FADC_AMPLITUDE``
+   * - :math:`A` = ``FADC_AMPLITUDE``
      - gain of the simulation, ADC per p.e. at the pulse peak: 6.68 ("low" tuning), 6.57 (``NSBmed4``)
-   * - ``g_i``
+   * - :math:`g_i`
      - relative gain of the pixel (``1 / flat_fielding``, mean 1, 1.6 % rms)
-   * - ``a_j``, ``t_j``
+   * - :math:`a_j`, :math:`t_j`
      - charge (single-p.e. spectrum, a Borel distribution: it holds the optical crosstalk) and time of a p.e.
-   * - slopes (gain, PDE)
+   * - :math:`\beta_\mathrm{gain}`, :math:`\beta_\mathrm{PDE}`
      - per ADC of baseline shift: telescope 22 -0.00118 and -0.000663; telescope 21 -0.00487 and -0.00317
-   * - ``simulated_charge_drop``
-     - ``c`` ALREADY in the simulation (required): 1.0 for nominal (dark) parameters, 0.970 for "low" (TEL2, 177 MHz), 0.950 for ``NSBmed4`` (TEL2, 300 MHz)
+   * - :math:`c_\mathrm{sim}` = ``simulated_charge_drop``
+     - :math:`c` ALREADY in the simulation (required): 1.0 for nominal (dark) parameters, 0.970 for "low" (TEL2, 177 MHz), 0.950 for ``NSBmed4`` (TEL2, 300 MHz)
 
-Worked example, telescope 22 at 300 MHz, a simulation tuned "low":
+Worked example, telescope 22 at 300 MHz, a simulation tuned "low": :math:`v = 53.5` ADC² gives :math:`B = 26.9` ADC, so the gain is multiplied by
+:math:`1 - 0.00118 \times 26.9 = 0.968` and the PDE by :math:`1 - 0.000663 \times 26.9 = 0.982`:
 
-.. code-block:: text
+.. math::
 
-   v = 53.5 ADC²  ->  B = 26.9 ADC  ->  gain x 0.968, PDE x 0.982  ->  c = 0.950  ->  k = 0.950 / 0.970 = 0.979
+   c = 1 - (0.00118 + 0.000663) \times 26.9 = 0.950
+   \qquad
+   k = \frac{0.950}{0.970} = 0.979
 
 .. code-block:: python
 
@@ -128,7 +166,7 @@ Protons and muons (``train_on``, ``watch``) are merged the same way, on the same
 Example: the same merge written in a file
 -----------------------------------------
 
-``triggerkit-merge`` (:doc:`merge`) reads the simtel files and the real files (FITS, or the ``noise/*.hdf5`` above) and writes ONE file, read as a gamma file:
+``triggerkit-merge`` (:doc:`merge`) writes ONE file, read as a gamma file. Directly from the simtel and FITS files:
 
 .. code-block:: bash
 
@@ -137,6 +175,24 @@ Example: the same merge written in a file
        --real /data/real/SST1M2_20260121_*.fits.fz \
        --output-hdf5-file gammas_on_real.hdf5 \
        --seed 1337 --true-signal
+
+With the real files converted to HDF5 first (once; then every merge reads 78 kB per pedestal event instead of decoding the 1 GB FITS file again):
+
+.. code-block:: bash
+
+   for f in /data/real/SST1M2_20260121_*.fits.fz; do
+       triggerkit-convert --to-process-file "$f" --output-hdf5-file "noise/$(basename "$f" .fits.fz).hdf5" --waveform r0 --no-emulated --pedestal-only
+   done
+   triggerkit-merge --simulated-charge-drop 0.970 --signal r0 \
+       --simtel /data/sim/gamma_*.NSBno.simtel.gz \
+       --real noise/*.hdf5 \
+       --output-hdf5-file gammas_on_real.hdf5 \
+       --seed 1337 --true-signal
+
+The simulated side of ``triggerkit-merge`` is always the simtel files: it does not read showers already converted to HDF5. With BOTH sides converted to HDF5
+(``gammas/*.hdf5`` and ``noise/*.hdf5``), the merge is the one of ``RealNoise`` above, on the fly.
+
+Reading the file:
 
 .. code-block:: python
 
