@@ -48,7 +48,8 @@ the large samples. A PATTERN is:
 * a pedestal per pixel.
 
 OUTPUT: the SIGNED patch sums ``(432, n_samples)`` int16 before the clip to [0, 255], as :class:`~triggerkit.synthetic.nsb.NsbGenerator`: add
-a shower signal, round and clip to get an ``r0alpha``. :meth:`RealNsbGenerator.pixel_events` gives the pixels before the patch sum.
+a shower signal, round and clip to get an ``r0alpha``. :meth:`RealNsbGenerator.r0_events` gives the raw r0 (ADC of the 1296 pixels and
+the DigiCam baseline, as a real r0 file); :meth:`RealNsbGenerator.pixel_events` gives the pixels before the patch sum.
 
 VALIDATION (2026-12-14). A bench of real pedestal events of tel 22: 12 nights of 2026 grouped by variance into 80 targets from 101 to 3967 MHz
 (up to 4000 events each; 54 from the 9 nights used for tuning, 26 from 3 nights kept apart: 2026-01-07, 09-29, 11-07). This class, given
@@ -351,7 +352,7 @@ class RealNsbGenerator:
     generated, what was validated and the known gaps; a :class:`~triggerkit.synthetic.gammas.KnownGapsWarning` is emitted at creation.
 
     ``seed``: anything ``numpy.random.default_rng`` takes. ``n_samples``: samples per event (82 as the simulated events; the real pedestal events
-    have 50). ``threads`` (default None = one core): cores used by :meth:`events` and :meth:`pixel_events`; the output does not depend on it.
+    have 50). ``threads`` (default None = one core): cores used by :meth:`events`, :meth:`pixel_events` and :meth:`r0_events`; the output does not depend on it.
     ``self.rate`` (p.e./ns per pixel, sim_telarray convention) and ``self.fadc_amplitude`` (ADC) hold what the NSB level gives."""
 
     def __init__(self, nsb_mhz, seed=None, n_samples=N_SAMPLES, threads=None):
@@ -404,35 +405,55 @@ class RealNsbGenerator:
         self.level = self.pedestal + self.pixel_rate * self.pixel_amplitude * self._a1 * self._area
         self.baseline_std = np.sqrt((signal * self._length + FADC_NOISE ** 2) / N_BASELINE)
 
-    def _generate(self, n, pixels):
+    def _generate(self, n, mode):
+        """``mode``: "patches", "pixels" or "r0". The same random numbers in the same order for the three: they give the same events."""
         seeds = np.empty(n, np.uint32)
         z = np.empty((n, sst1m.N_PIXELS))
         for e in range(n):                              # per event: its seed, then its baseline noise (so events(n) is n times event())
             seeds[e] = self.rng.integers(2 ** 32, dtype=np.uint32)
             z[e] = self.rng.standard_normal(sst1m.N_PIXELS)
         adc = np.empty((n, sst1m.N_PIXELS, self.n_samples), np.uint16)
-        base = np.floor(self.level[None, :] + self.baseline_std[None, :] * z).astype(np.int32)
+        # The DigiCam baseline in 1/16 ADC, as the camera stores it; the trigger subtracts its integer part, baseline // 16 (16 x is exact in
+        # floating point, so floor(floor(16 x) / 16) = floor(x)).
+        baseline = np.floor(16.0 * (self.level[None, :] + self.baseline_std[None, :] * z)).astype(np.int32)
+        pixels, patches = mode == "pixels", mode == "patches"
         out_pixels = np.empty((n if pixels else 0, sst1m.N_PIXELS, self.n_samples), np.int32)
-        out_patches = np.empty((0 if pixels else n, sst1m.N_PATCHES, self.n_samples), np.int16)
+        out_patches = np.empty((n if patches else 0, sst1m.N_PATCHES, self.n_samples), np.int16)
         before = numba.get_num_threads()
         numba.set_num_threads(self.threads)
         try:
             _events_threads(seeds, self.n_samples, self.pixel_rate, self.pixel_amplitude, FADC_NOISE, self.pedestal, self.pulse_dt, self.pulse,
                             self.spe_x, self.spe_cdf, adc)
-            _subtract(adc, base, self.patch_of_pixel, out_pixels, out_patches)
+            if mode != "r0":
+                _subtract(adc, baseline // 16, self.patch_of_pixel, out_pixels, out_patches)
         finally:
             numba.set_num_threads(before)               # the caller's own numba code keeps its number of threads
-        return out_pixels if pixels else out_patches
+        return {"patches": out_patches, "pixels": out_pixels, "r0": (adc, baseline)}[mode]
 
     def event(self):
         """Signed patch sums ``(432, n_samples)`` int16 of one noise event."""
-        return self._generate(1, False)[0]
+        return self._generate(1, "patches")[0]
 
     def events(self, n):
         """Signed patch sums ``(n, 432, n_samples)`` int16 of ``n`` noise events with the current pattern: the same as ``n`` calls of :meth:`event`."""
-        return self._generate(n, False)
+        return self._generate(n, "patches")
 
     def pixel_events(self, n):
         """``(n, 1296, n_samples)`` int32: the pixels of ``n`` events, raw ADC minus the integer part of the DigiCam baseline (before the patch
         sum). They are the next events of the stream, as :meth:`events` would give them."""
-        return self._generate(n, True)
+        return self._generate(n, "pixels")
+
+    def r0_events(self, n):
+        """The raw r0 of ``n`` events, as a real r0 file holds them: ``(adc, baseline)``.
+
+        * ``adc`` ``(n, 1296, n_samples)`` uint16: the raw ADC of every pixel, pedestal (181 ADC on average, a spread of 20.6 between pixels) and
+          mean NSB level included;
+        * ``baseline`` ``(n, 1296)`` int32: the DigiCam baseline of each pixel in each event, in 1/16 ADC (the unit of the camera).
+
+        What the trigger sees is ``adc - baseline // 16`` (what :meth:`pixel_events` gives), then the patch sums (:meth:`events`). These are the
+        next events of the stream: the same ones as :meth:`events` or :meth:`pixel_events` would give.
+
+        Use with caution BEFORE the baseline subtraction: the real signal has a slow component (slower than 4 us, 0.2-0.3 % of the variance)
+        that the baseline follows and removes, and it is not generated. Here the level of a pixel is the same in every event of a pattern, and
+        the baseline is drawn independently of the window (its noise is that of a mean of 1024 samples)."""
+        return self._generate(n, "r0")

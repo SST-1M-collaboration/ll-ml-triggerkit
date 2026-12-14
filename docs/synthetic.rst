@@ -137,7 +137,10 @@ What it has that sim_telarray does not, each measured on real pedestal events:
 
 ``new_pattern()`` draws another real file (and new pedestals); as for ``NsbGenerator``, ``event()`` never changes the pattern, so call it every
 ``PATTERN_EVENTS`` events. ``events(n)`` gives ``n`` events at once, the same ones as ``n`` calls of ``event()``; ``threads=N`` shares them
-between N cores without changing them. ``pixel_events(n)`` gives the 1296 pixels before the patch sum. It is slower than ``NsbGenerator``
+between N cores without changing them. ``pixel_events(n)`` gives the 1296 pixels before the patch sum, and ``r0_events(n)`` the raw r0 as a real file holds it: the ADC
+``(n, 1296, n_samples)`` uint16 with the pedestal, and the DigiCam baseline ``(n, 1296)`` in 1/16 ADC (``adc - baseline // 16`` is what the
+trigger sees). The raw r0 is to be used with caution before that subtraction: the slow component of the real signal that the baseline removes
+is not generated. It is slower than ``NsbGenerator``
 (every p.e. of the 252 ns pulse is followed exactly): 210 events/s per core at 300 MHz with 50 samples, 2400 with 24 threads; the time is
 proportional to the NSB.
 

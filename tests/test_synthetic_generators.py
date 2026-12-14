@@ -166,6 +166,10 @@ def test_the_real_nsb_is_reproducible_whatever_the_batch_and_the_threads():
     sums = np.zeros(singles.shape, np.int64)
     np.add.at(sums, (slice(None), np.asarray(sst1m.patch_of_pixel())), pixels)
     np.testing.assert_array_equal(sums, singles)                      # the patches are the sums of these pixels
+    adc, baseline = quiet(RealNsbGenerator, nsb_mhz=300.0, seed=4, n_samples=50).r0_events(4)
+    assert adc.shape == (4, sst1m.N_PIXELS, 50) and adc.dtype == np.uint16 and baseline.shape == (4, sst1m.N_PIXELS)
+    np.testing.assert_array_equal(adc.astype(np.int32) - (baseline // 16)[:, :, None], pixels)          # raw r0 minus the DigiCam baseline
+    assert 150 < np.median(adc) < 230 and 150 * 16 < np.median(baseline) < 230 * 16                    # pedestal ~181 ADC + NSB level
     assert not np.array_equal(quiet(RealNsbGenerator, nsb_mhz=300.0, seed=5, n_samples=50).events(1), singles[:1])
 
 
