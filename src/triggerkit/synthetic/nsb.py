@@ -28,6 +28,21 @@ synthetic gammas on synthetic NSB (with the NSB as the noise class) reaches, on 
 training stream (one seed).
 
 Not modelled: nothing else is in the configuration (NSB_GAIN_DROP_SCALE 0: no voltage drop; no afterpulse table beyond the single-p.e. table).
+
+OTHER NSB LEVELS (``NsbGenerator(rate=...)``). By default the generator is the sim_telarray configuration above: 0.120 p.e./ns at the nominal
+amplitude 6.57 ADC. ``rate`` sets another level, in p.e./ns per pixel in the sim_telarray convention, and the amplitude then follows the gain of
+the REAL camera at that rate (the voltage drop): ``FADC_AMPLITUDE x gain_at_rate(rate)``, with ``gain_at_rate(r) = GAIN_LAW_G0 / (1 + GAIN_LAW_K x
+r)``, G0 = 1.026, K = 0.384 ns. The law was fitted (2026-12-10) on 16 windows of real SST1M2 (tel 22) pedestal events, Sep-Nov 2026, from 0.062 to
+2.2 p.e./ns: in each window the rate and the gain were fitted on the per-pixel variance and skewness of the real signal. sst1mpipe's
+``gain_drop_th`` (85 fF x 2.4 kOhm) has K = 0.204 ns: the measured gain falls about twice as fast.
+Validation (same 16 windows, leave-one-out: each window against the law fitted on the 15 others, one rate for all pixels, the pixel draws of the
+recipe): thresholds at 50 kHz within +-3 % of the real ones from 0.22 to 1.4 p.e./ns, except one window at 1.17 p.e./ns (patch7 +7.6 %,
+TDSCAN +3.4 %; the law is 5 % above the gain of that window); at 2.2 p.e./ns patch7 -2.0 %, TDSCAN -3.7 %. Known gap: BELOW ~0.2 p.e./ns the TDSCAN threshold is 4-6 % LOWER than the real
+one (patch7 within 3 %); part of it is the non-uniformity of the real camera (stars, pixel differences: with the measured per-pixel rates the
+gap is 2-4 %). Outside 0.06-2.2 p.e./ns the law is extrapolated. For the NSB of the real camera prefer
+:class:`triggerkit.synthetic.nsb_real.RealNsbGenerator` (2026-12-14): it has the pixel patterns, the pulse tail and the baseline subtraction of
+the real camera, and closes most of this gap. The rate convention: the p.e. rate of
+sim_telarray, about 2.7 times below the NSB that sst1mpipe gives for the same real data (not understood yet): quote which one you use.
 """
 import os
 
@@ -44,6 +59,7 @@ QE_VARIATION, GAIN_VARIATION = 0.03, 0.016
 OFFSET_EXTRA = 0.25          # ADC, Gaussian spread of the per-pixel constant on top of the uniform [0, 1)
 N_SAMPLES, SAMPLE_NS = 82, 4.0
 PATTERN_EVENTS = 2000
+GAIN_LAW_G0, GAIN_LAW_K = 1.026, 0.384     # gain of the real camera against the NSB rate (p.e./ns): G0 / (1 + K x rate), K in ns (2026-12-10)
 SPE_FILE = os.path.join(true_signal.DATA, "SST-1M_Borel_SPE_TEL2_NSB300.0.dat")
 PULSE_FILE = os.path.join(true_signal.DATA, "pulse_out_tel2.txt")
 PULSE_CUT = 1e-4            # the pulse is kept on the samples where it exceeds this fraction of its peak
@@ -65,8 +81,14 @@ def _draw(state):
     return z ^ (z >> np.uint64(31))
 
 
+def gain_at_rate(rate):
+    """Gain of the real SST1M2 camera at an NSB of ``rate`` p.e./ns per pixel (sim_telarray convention), relative to FADC_AMPLITUDE: the voltage
+    drop law measured on real pedestal events (module docstring, OTHER NSB LEVELS)."""
+    return GAIN_LAW_G0 / (1.0 + GAIN_LAW_K * rate)
+
+
 @njit(cache=True)
-def _event(state, qe, gain, offset, mean_signal, phases, first_lag, pulse_dt, pulse_full, spe_table, noise_table, patch_of_pixel, out):
+def _event(state, rate, fadc_amplitude, qe, gain, offset, mean_signal, phases, first_lag, pulse_dt, pulse_full, spe_table, noise_table, patch_of_pixel, out):
     """One noise event into ``out`` (432, 82) int16: the signed patch sums.
 
     ``phases[ph, j]``: the pulse at ``ph x pulse_dt + (first_lag + j) x 4 ns`` after the time of the p.e. (one row per 0.1 ns, the step of the pulse
@@ -81,8 +103,8 @@ def _event(state, qe, gain, offset, mean_signal, phases, first_lag, pulse_dt, pu
     trace = np.zeros(n_samples)
     for pixel in range(n_pixels):
         trace[:] = 0.0
-        n = np.random.poisson(RATE * qe[pixel] * duration)
-        scale = FADC_AMPLITUDE * gain[pixel]
+        n = np.random.poisson(rate * qe[pixel] * duration)
+        scale = fadc_amplitude * gain[pixel]
         for _ in range(n):
             z = _draw(state)                                                # 48 bits for the time, 16 for the amplitude
             t = np.float64(z >> np.uint64(16)) * to_unit * duration - pulse_full       # ns, 0 = the first sample of the window
@@ -111,9 +133,17 @@ def _event(state, qe, gain, offset, mean_signal, phases, first_lag, pulse_dt, pu
 class NsbGenerator:
     """Synthetic NSB events (see the module docstring). ``seed``: anything ``numpy.random.default_rng`` takes; it seeds the pixel patterns and,
     through them, numba's generator (Poisson counts) and the splitmix64 state (times, amplitudes, noise). numba's generator is global to the
-    process: two generators in one process share it, so give each worker process its own generator."""
+    process: two generators in one process share it, so give each worker process its own generator.
 
-    def __init__(self, seed=None):
+    ``rate``: None (default) for the sim_telarray configuration (RATE = 0.120 p.e./ns, amplitude FADC_AMPLITUDE, no voltage drop); otherwise the NSB
+    in p.e./ns per pixel (sim_telarray convention), with the amplitude FADC_AMPLITUDE x :func:`gain_at_rate` of the real camera (module docstring,
+    OTHER NSB LEVELS: validated range and known gap below ~0.2 p.e./ns). ``self.rate`` and ``self.fadc_amplitude`` hold what is used."""
+
+    def __init__(self, seed=None, rate=None):
+        if rate is not None and not rate > 0:
+            raise ValueError(f"rate must be > 0 p.e./ns, got {rate!r}")
+        self.rate = RATE if rate is None else float(rate)
+        self.fadc_amplitude = FADC_AMPLITUDE if rate is None else FADC_AMPLITUDE * gain_at_rate(self.rate)
         self.rng = np.random.default_rng(seed)                               # the per-pixel constants
         _seed_numba(int(self.rng.integers(2 ** 31)))                         # numba's generator: the Poisson number of p.e. of each pixel
         self.state = np.array([self.rng.integers(1, 2 ** 63)], dtype=np.uint64)          # splitmix64: the times, amplitudes and electronic noise
@@ -145,10 +175,10 @@ class NsbGenerator:
         self.qe = np.clip(rng.normal(1.0, QE_VARIATION, sst1m.N_PIXELS), 0.5, None)
         self.gain = rng.normal(1.0, GAIN_VARIATION, sst1m.N_PIXELS)
         self.offset = rng.uniform(0.0, 1.0, sst1m.N_PIXELS) + rng.normal(0.0, OFFSET_EXTRA, sst1m.N_PIXELS) + 0.5   # + 0.5: the truncation removes 0.5 on average
-        self.mean_signal = RATE * self.qe * self.gain * FADC_AMPLITUDE * self.pulse_area_ns
+        self.mean_signal = self.rate * self.qe * self.gain * self.fadc_amplitude * self.pulse_area_ns
 
     def event(self):
         """Signed patch sums ``(432, 82)`` int16 of one noise event (a new array)."""
-        _event(self.state, self.qe, self.gain, self.offset, self.mean_signal, self.phases, self.first_lag, self.pulse_dt, self.pulse_full, self.spe_table,
-               self.noise_table, self.patch_of_pixel, self.out)
+        _event(self.state, self.rate, self.fadc_amplitude, self.qe, self.gain, self.offset, self.mean_signal, self.phases, self.first_lag,
+               self.pulse_dt, self.pulse_full, self.spe_table, self.noise_table, self.patch_of_pixel, self.out)
         return self.out.copy()

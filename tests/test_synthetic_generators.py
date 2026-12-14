@@ -16,7 +16,7 @@ import pytest
 
 from triggerkit.camera import sst1m
 from triggerkit.synthetic import (GammaGenerator, KnownGapsWarning, Library, MuonGenerator, MuonLaw, NsbGenerator, ProtonGenerator, ProtonLaw,
-                                  ShowerLaw, measure)
+                                  RealNsbGenerator, ShowerLaw, measure)
 
 DATASET = os.environ.get("TRIGGERKIT_TEST_DATASET")
 
@@ -123,6 +123,75 @@ def test_the_nsb_is_reproducible_and_its_pattern_changes_only_when_asked():
     np.testing.assert_array_equal(a.offset, offset)
     a.new_pattern()
     assert not np.array_equal(a.offset, offset)
+
+
+
+def test_the_nsb_rate_sets_the_level_and_the_gain_of_the_real_camera():
+    """Default: the sim_telarray configuration. With ``rate``: the NSB variance of a patch scales as rate x gain_at_rate(rate)^2."""
+    from triggerkit.synthetic.nsb import FADC_AMPLITUDE, FADC_NOISE, RATE, gain_at_rate
+    default = NsbGenerator(seed=1)
+    assert default.rate == RATE and default.fadc_amplitude == FADC_AMPLITUDE
+    high = NsbGenerator(seed=1, rate=0.6)
+    assert high.rate == 0.6 and high.fadc_amplitude == pytest.approx(FADC_AMPLITUDE * 1.026 / (1 + 0.384 * 0.6))
+    noise = 3 * (FADC_NOISE ** 2 + 1 / 12)                 # electronic noise and truncation of the 3 pixels of a patch
+
+    def nsb_variance(gen):
+        x = np.stack([gen.event() for _ in range(100)]).astype(float)
+        return np.median(x.var(axis=(0, 2))) - noise
+    expected = nsb_variance(default) * 0.6 / RATE * gain_at_rate(0.6) ** 2
+    assert nsb_variance(high) == pytest.approx(expected, rel=0.05)
+    with pytest.raises(ValueError):
+        NsbGenerator(rate=0.0)
+
+
+def test_the_real_nsb_gives_signed_patch_sums_and_warns():
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        gen = RealNsbGenerator(300.0, seed=1)
+    gaps = [w for w in caught if issubclass(w.category, KnownGapsWarning)]
+    assert len(gaps) == 1 and "training" in str(gaps[0].message) and "caution" in str(gaps[0].message)
+    assert gaps[0].filename == __file__                               # it points at the caller
+    x = gen.event()
+    assert x.shape == (sst1m.N_PATCHES, 82) and x.dtype == np.int16
+    assert x.min() < 0                                                # signed: the baseline is subtracted, nothing is clipped
+
+
+def test_the_real_nsb_is_reproducible_whatever_the_batch_and_the_threads():
+    one = quiet(RealNsbGenerator, nsb_mhz=300.0, seed=4, n_samples=50)
+    singles = np.stack([one.event() for _ in range(4)])
+    np.testing.assert_array_equal(quiet(RealNsbGenerator, nsb_mhz=300.0, seed=4, n_samples=50).events(4), singles)
+    np.testing.assert_array_equal(quiet(RealNsbGenerator, nsb_mhz=300.0, seed=4, n_samples=50, threads=2).events(4), singles)
+    pixels = quiet(RealNsbGenerator, nsb_mhz=300.0, seed=4, n_samples=50).pixel_events(4)
+    assert pixels.shape == (4, sst1m.N_PIXELS, 50) and pixels.dtype == np.int32
+    sums = np.zeros(singles.shape, np.int64)
+    np.add.at(sums, (slice(None), np.asarray(sst1m.patch_of_pixel())), pixels)
+    np.testing.assert_array_equal(sums, singles)                      # the patches are the sums of these pixels
+    assert not np.array_equal(quiet(RealNsbGenerator, nsb_mhz=300.0, seed=5, n_samples=50).events(1), singles[:1])
+
+
+def test_the_real_nsb_pattern_changes_only_when_asked():
+    gen = quiet(RealNsbGenerator, nsb_mhz=300.0, seed=2, n_samples=50)
+    assert len(gen.rate_patterns) >= 6 and gen.pattern_file in gen.pattern_files
+    pedestal, rate = gen.pedestal.copy(), gen.pixel_rate.copy()
+    gen.event()
+    np.testing.assert_array_equal(gen.pedestal, pedestal)
+    np.testing.assert_array_equal(gen.pixel_rate, rate)
+    gen.new_pattern()
+    assert not np.array_equal(gen.pedestal, pedestal)
+    np.testing.assert_array_equal(gen.pixel_amplitude, gen.fadc_amplitude * gen.gain_map)          # the gain map never changes
+
+
+def test_the_real_nsb_level_sets_the_rate_the_gain_and_the_variance():
+    """Real pedestal events at 297 MHz (sst1mpipe): pixel variance 67.8 ADC^2 (4000 events); 60 events of one pattern here."""
+    low, mid, high = (quiet(RealNsbGenerator, nsb_mhz=x, seed=1, n_samples=50) for x in (120.0, 296.7, 2000.0))
+    assert low.rate < mid.rate < high.rate                            # more NSB: more p.e. ...
+    assert low.fadc_amplitude > mid.fadc_amplitude > high.fadc_amplitude          # ... and a lower gain (voltage drop)
+    assert mid.rate == pytest.approx(0.1205, rel=0.01) and mid.fadc_amplitude == pytest.approx(6.578, rel=0.005)
+    x = mid.pixel_events(60).astype(float)
+    assert np.median(x.var(axis=(0, 2))) == pytest.approx(67.8, rel=0.06)
+    for outside in (50.0, 5000.0):                                    # no extrapolation of the table of levels
+        with pytest.raises(ValueError):
+            quiet(RealNsbGenerator, nsb_mhz=outside)
 
 
 @pytest.mark.skipif(not DATASET, reason="TRIGGERKIT_TEST_DATASET (dataset_hdf5_v1) not set")

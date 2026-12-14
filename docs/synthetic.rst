@@ -58,10 +58,101 @@ events come from a new run. The simulated NSB of a production mixes many runs. A
 network a single camera, whose fixed patch offsets it could learn. Call ``new_pattern()`` every ``PATTERN_EVENTS`` events (2000, the value used
 in the trainings of 2026-12) to mix runs as a production does. Calling it does not restart the random stream.
 
+**Other NSB levels:** ``rate``. ``NsbGenerator()`` is the sim_telarray configuration: 0.120 p.e./ns per pixel at the nominal amplitude 6.57
+ADC, with no voltage drop. ``NsbGenerator(rate=r)`` draws the NSB at ``r`` p.e./ns per pixel, and the amplitude then follows the gain of the REAL
+camera at that rate:
+
+.. code-block:: python
+
+   from triggerkit.synthetic import NsbGenerator
+   from triggerkit.synthetic.nsb import gain_at_rate
+
+   moon = NsbGenerator(seed=2, rate=0.7)        # 700 MHz per pixel, sim_telarray p.e. convention
+   moon.fadc_amplitude                          # 6.57 x gain_at_rate(0.7) = 5.31 ADC per p.e.
+
+On real pixels a higher NSB lowers the gain (the voltage drop). The law ``gain_at_rate(r) = 1.026 / (1 + 0.384 ns x r)`` was measured on 16
+windows of real SST1M2 pedestal events (Sep-Nov 2026, 0.062 to 2.2 p.e./ns): in each window the rate and the gain were fitted on the variance and
+the skewness of the pixels. It falls about twice as fast as sst1mpipe's ``gain_drop_th``. A simulation at a high rate with the nominal gain would
+have too much variance: x1.5 at 0.7 p.e./ns.
+
+.. list-table:: ``NsbGenerator(rate=r)`` against the real windows: threshold at 50 kHz, simulator / real - 1 (law fitted without the window tested)
+   :header-rows: 1
+   :widths: 30 35 35
+
+   * - Rate (p.e./ns)
+     - patch7
+     - TDSCAN
+   * - 0.06-0.2
+     - -3 to 0 %
+     - **-6 to -1 %** (known gap)
+   * - 0.22-1.4
+     - -1 to +3 % (+7.6 % at 1.17)
+     - -2 to +1.5 % (+3.4 % at 1.17)
+   * - 2.2
+     - -2.0 %
+     - -3.7 %
+
+Read the limits before using it:
+
+* **Below ~0.2 p.e./ns, TDSCAN is too easy to trigger**: its threshold at 50 kHz is 4-6 % below the real one. Part of the gap is the non-uniformity
+  of the real camera (stars, pixel differences: with each pixel's measured rate it shrinks to 2-4 %); the rest is not explained yet.
+* The window at 1.17 p.e./ns lies off the law (its gain is 5 % below it).
+* Outside 0.06-2.2 p.e./ns the law is extrapolated.
+* ``rate`` is the p.e. rate of sim_telarray. sst1mpipe gives about 2.7 times more for the same real data, and the gap is not understood yet: say
+  which convention a level is quoted in.
+* One telescope (SST1M2), one law for all pixels; the nights were picked stable within 1 %.
+
 **Seeds and processes.** ``seed`` takes anything ``numpy.random.default_rng`` takes. It sets the patterns, the Poisson numbers of p.e. (numba's
 generator) and the times, amplitudes and noise (a splitmix64 state of the generator). numba's generator is global to a process: two
 ``NsbGenerator`` in one process share it, and creating the second one reseeds it. Give each worker process its own generator. One event takes
 about 2 ms on one core.
+
+The NSB of the real camera
+--------------------------
+
+.. warning::
+
+   **Good for training, to be used with caution for anything else.** :class:`~triggerkit.synthetic.RealNsbGenerator` is tuned on real pedestal
+   events of one telescope (SST1M2, tel 22) and checked on what the trigger sees. Do not quote a trigger rate or a threshold of the real
+   instrument from it: measure those on real pedestal events. Creating one emits a :class:`~triggerkit.synthetic.KnownGapsWarning` that says
+   the same; the known gaps are in the docstring of :mod:`triggerkit.synthetic.nsb_real`.
+
+``NsbGenerator`` is the sim_telarray configuration: one NSB level, a uniform camera. ``RealNsbGenerator(nsb_mhz, seed=None)`` gives the same
+kind of output, the signed patch sums ``(432, 82)`` int16, for the NSB the **real** camera sees at any level from 101.5 to 3967 MHz. The level
+is the one sst1mpipe writes for a real run (MHz, from the variance of the pedestal events), not the p.e. rate of sim_telarray::
+
+    from triggerkit.synthetic import GammaGenerator, RealNsbGenerator
+    gammas, nsb = GammaGenerator(seed=1), RealNsbGenerator(300.0, seed=2)        # a dark night is 100-200 MHz, a moon night 1000-4000
+    signal, true_image, info = gammas.event()
+    r0alpha = np.clip(np.rint(nsb.event() + signal), 0, 255).astype(np.uint8)
+
+What it has that sim_telarray does not, each measured on real pedestal events:
+
+* **the gain falls when the NSB rises** (voltage drop): 6.86 ADC per p.e. at 101 MHz, 6.58 at 297 MHz, 4.6 at 1958 MHz. The NSB level sets both
+  the rate of p.e. and this amplitude, from a table of 54 levels;
+* **the tail of the pulse**: the real samples stay correlated up to 190 ns (the template stops 64 ns after its peak);
+* **the pixels are not alike**: a measured gain map (6.3 % of spread) and, for the rate of each pixel, the pattern of one real pedestal file
+  near the requested NSB: stars, vignetting, dead and noisy pixels come with it. This is what sets the far tail of the trigger rates;
+* **the baseline subtraction of DigiCam**: the mean of the last 1024 samples of the pixel, with its own noise, and only its integer part.
+
+``new_pattern()`` draws another real file (and new pedestals); as for ``NsbGenerator``, ``event()`` never changes the pattern, so call it every
+``PATTERN_EVENTS`` events. ``events(n)`` gives ``n`` events at once, the same ones as ``n`` calls of ``event()``; ``threads=N`` shares them
+between N cores without changing them. ``pixel_events(n)`` gives the 1296 pixels before the patch sum. It is slower than ``NsbGenerator``
+(every p.e. of the 252 ns pulse is followed exactly): 210 events/s per core at 300 MHz with 50 samples, 2400 with 24 threads; the time is
+proportional to the NSB.
+
+.. figure:: img/nsb_real_three_sources.png
+   :width: 100%
+
+   The three trigger stages at 12 NSB levels (one colour per level). Thick lines: real pedestal events of tel 22; thin dashed lines:
+   ``RealNsbGenerator`` at the same NSB; orange dots: sim_telarray, which exists at one of these levels only. Top: fraction of patch samples
+   above a value at the FADC output, and rate of the events above a patch7 or TDSCAN threshold. Bottom: the difference to the real events in
+   %. Counted values only, nothing is interpolated. The real curves stop where the events run out (4000 per level).
+
+On a bench of 80 groups of real events (12 nights, 101 to 3967 MHz) the thresholds at 50 kHz are within about 1 % on average: patch7 -0.5 %
+(rms between groups 1.2 %), TDSCAN -1.1 % (rms 1.5 %). The least good part is below 250 MHz: 5 to 8 % of the largest patch values are missing
+and the TDSCAN threshold is 1.6-1.7 % low. See the module docstring for the full list and for what the three nights kept apart do and do not
+prove.
 
 The shower generators
 ---------------------
@@ -232,7 +323,7 @@ the window. The protons and muons have known gaps: read the table below before u
 What was validated
 ------------------
 
-All against the simulated events of ``dataset_hdf5_v1``, on files never used by the fits.
+All against the simulated events of ``dataset_hdf5_v1``, on files never used by the fits, except the NSB of the real camera.
 
 .. list-table::
    :header-rows: 1
@@ -249,6 +340,11 @@ All against the simulated events of ``dataset_hdf5_v1``, on files never used by 
      - Signed patch sums: sd 14.310 against 14.317, same skewness, kurtosis and autocorrelation; thresholds at 50 kHz patch7 222 / 221, TDSCAN
        1028 / 1032. All-synthetic training 1.094 +- 0.002 % against 1.099 +- 0.002 %.
      - Nothing beyond the sim_telarray configuration (no voltage drop, no afterpulses beyond the single-p.e. table).
+   * - NSB of the real camera
+     - Against REAL pedestal events of tel 22 (not the simulation), 80 groups from 101 to 3967 MHz: pixel variance -0.2 %, thresholds at 50 kHz
+       patch7 -0.5 % (rms 1.2 %), TDSCAN -1.1 % (rms 1.5 %). No training test yet.
+     - Below 250 MHz: 5-8 % of the patch samples >= 64 ADC missing, TDSCAN threshold 1.6-1.7 % low. Successive samples 1-2 % less correlated
+       below 250 MHz. One telescope; what the DigiCam baseline removes is not generated.
    * - Protons
      - Brightest patch7 (p.e. and ADC), patches >= 1 and >= 3 p.e. within a few % from 12 to ~300 p.e. Training test: a CNN trained to reject
        synthetic protons rejects simulated ones as well as one trained on simulated protons (AUC gamma vs proton 0.547 / 0.553).
