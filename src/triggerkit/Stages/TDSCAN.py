@@ -91,7 +91,24 @@ class TDSCAN(tf.keras.layers.Layer):
     If share_neighbors=True:
       - weights are shared by hexagonal ring (one weight per ring distance)
       - the center slot is inferred from the generated kernel mask (value 0)
+
+    neighbor_reduce says how the patches of a ring enter the score of a time tap
+    (w[tap, r]: the weight of ring r at that tap, ring 0 = the patch itself):
+      - "sum" (default, the deployed TDSCAN):  conv[tap] = sum over the rings r of w[tap, r] * SUM of the patches of ring r
+      - "max" (TDSCAN-max):                    conv[tap] = sum over the rings r of w[tap, r] * MAX of the patches of ring r
+    In both, score = sum over the taps of conv[tap]. The max is taken per ring and
+    per time tap, independently (the patch that gives it may change from one tap to
+    the next). A neighbour outside the camera or the window counts as pad_value, as
+    in "sum": it takes part in the max. "max" needs share_neighbors=True (one weight
+    per ring), and its accumulators are derived for 1 + eps_xy terms per tap
+    instead of the K patches of the kernel.
+    With "max", leave convolution_accumulator and temporal_accumulator out of
+    quantize_step (UQ4.0 codes and SQ1.7 weights give SQ6.7 and SQ9.7, lossless) or
+    size them for the max: an accumulator is requantized by aligning the most
+    significant bits of the registers, so the SQ8.7 / SQ11.7 of the deployed sum,
+    2 bits wider than what the max fills, multiply every score by 4.
     """
+    NEIGHBOR_REDUCE = ("sum", "max")
     _QUANTIZE_STEP_ORDER = (
         "input",
         "ring_weights",
@@ -152,8 +169,15 @@ class TDSCAN(tf.keras.layers.Layer):
         mean_penalty_target=0.0,
         std_penalty_lambda=0.0,
         std_penalty_target=0.0,
+        neighbor_reduce="sum",
         **kwargs):
         super().__init__(**kwargs)
+
+        if neighbor_reduce not in self.NEIGHBOR_REDUCE:
+            raise ValueError(f"neighbor_reduce must be one of {self.NEIGHBOR_REDUCE}, got {neighbor_reduce!r}.")
+        if neighbor_reduce == "max" and not share_neighbors:
+            raise ValueError("neighbor_reduce='max' takes the max of each ring and needs one weight per ring: use share_neighbors=True.")
+        self.neighbor_reduce = neighbor_reduce
 
         # ---- SAFETY: make weight attributes exist even before build() ----
         self.kernel = None
@@ -219,6 +243,8 @@ class TDSCAN(tf.keras.layers.Layer):
 
         # constant mask tensor reused in the forward pass
         self._mask_tensor = tf.constant(self.list_kernel_mask, dtype=tf.int32)
+        # the slots of the kernel that belong to each ring (ring 0: the centre alone), for neighbor_reduce="max"
+        self._ring_slots = [[k for k, ring in enumerate(self.list_kernel_mask) if ring == r] for r in range(self.num_rings)]
         self.quantize_step = self._resolve_quantize_step()
 
     @staticmethod
@@ -293,10 +319,14 @@ class TDSCAN(tf.keras.layers.Layer):
     def _derive_convolution_qspec(self, input_qspec, weight_qspec):
         input_spec = parse_qspec(input_qspec)
         weight_spec = parse_qspec(weight_qspec)
-        int_bits = input_spec["int_bits"] + weight_spec["int_bits"] + self._growth_bits(self.K)
+        int_bits = input_spec["int_bits"] + weight_spec["int_bits"] + self._growth_bits(self._spatial_terms())
         frac_bits = input_spec["frac_bits"] + weight_spec["frac_bits"]
         signed = input_spec["signed"] or weight_spec["signed"]
         return self._format_qspec(int_bits=int_bits, frac_bits=frac_bits, signed=signed)
+
+    def _spatial_terms(self):
+        """Number of products added in the spatial accumulator of one time tap: the K patches of the kernel ("sum"), one per ring ("max")."""
+        return self.num_rings if self.neighbor_reduce == "max" else self.K
 
     def _derive_temporal_qspec(self, convolution_qspec):
         conv_spec = parse_qspec(convolution_qspec)
@@ -434,7 +464,8 @@ class TDSCAN(tf.keras.layers.Layer):
         # The filename fingerprint (structure + quantization + weights) keeps two
         # runs that differ only in those from overwriting each other. It is NOT
         # the 'id' in get_params: that one is weights-only (see _weights_id).
-        return f"tdscan{self.eps_xy}{self.eps_t}h{self._filename_fingerprint()}"
+        kind = "tdscanmax" if self.neighbor_reduce == "max" else "tdscan"
+        return f"{kind}{self.eps_xy}{self.eps_t}h{self._filename_fingerprint()}"
 
     def stage_type(self):
         return "tdscan"
@@ -472,6 +503,8 @@ class TDSCAN(tf.keras.layers.Layer):
         ]
         if self.pad_value != 0.0:
             hash_parts.append(f"pad_value={self.pad_value}")
+        if self.neighbor_reduce != "sum":                    # "sum" keeps the fingerprints of the files written before this parameter existed
+            hash_parts.append(f"neighbor_reduce={self.neighbor_reduce}")
         if self.quantize_step_request is not None:
             hash_parts.append(f"quantize_step={self.quantize_step}")
             hash_parts.append(f"overflow_mode={self.overflow_mode}")
@@ -509,6 +542,8 @@ class TDSCAN(tf.keras.layers.Layer):
                 params["kernel_weights"] = k.numpy().tolist()
         if self.pad_value != 0.0:
             params["pad_value"] = self.pad_value
+        if self.neighbor_reduce != "sum":
+            params["neighbor_reduce"] = self.neighbor_reduce
         if self.quantize_step_request is not None:
             params["quantize_step"] = self.quantize_step
             params["overflow_mode"] = self.overflow_mode
@@ -724,10 +759,32 @@ class TDSCAN(tf.keras.layers.Layer):
         W = tf.gather(self.kernel_rings, self._mask_tensor, axis=1)  # (L, K, 1, Cin, Cout)
         return tf.squeeze(W, axis=2)  # (L, K, Cin, Cout)
 
+    def _forward_kernel(self):
+        """The kernel the forward pass multiplies by: (L, K, Cin, Cout), one weight per patch of the kernel, for "sum";
+        (L, R, Cin, Cout), one weight per ring, for "max" (it multiplies the max of each ring, see _reduce_neighbors)."""
+        if self.neighbor_reduce == "max":
+            return tf.squeeze(self.kernel_rings, axis=2)
+        return self._full_kernel()
+
+    def _reduce_neighbors(self, x_tn):
+        """``x_tn`` (..., N, K, C), the K patches of the kernel of each patch: unchanged for "sum"; for "max" (..., N, R, C),
+        the max over the patches of each ring (ring 0 is the patch itself). The slot axis is the one before the last."""
+        if self.neighbor_reduce != "max":
+            return x_tn
+        axis = len(x_tn.shape) - 2
+        return tf.stack([tf.reduce_max(tf.gather(x_tn, slots, axis=axis), axis=axis) for slots in self._ring_slots], axis=axis)
+
+    def _reduce_neighbors_numpy(self, x_tn):
+        """NumPy twin of :meth:`_reduce_neighbors`."""
+        if self.neighbor_reduce != "max":
+            return x_tn
+        axis = x_tn.ndim - 2
+        return np.stack([np.take(x_tn, slots, axis=axis).max(axis=axis) for slots in self._ring_slots], axis=axis)
+
     def _training_kernel(self):
         weight_qspec = self._weight_quantize_qspec()
         if weight_qspec is None:
-            return self._full_kernel()
+            return self._forward_kernel()
         if self.share_neighbors:
             kernel_rings_q = ste_fixed_point(
                 self.kernel_rings,
@@ -735,6 +792,8 @@ class TDSCAN(tf.keras.layers.Layer):
                 overflow_mode=self.overflow_mode,
                 quantization_mode=self.fixed_point_quantization_mode,
             )
+            if self.neighbor_reduce == "max":
+                return tf.squeeze(kernel_rings_q, axis=2)
             return tf.squeeze(tf.gather(kernel_rings_q, self._mask_tensor, axis=1), axis=2)
         return ste_fixed_point(
             self.kernel,
@@ -784,7 +843,7 @@ class TDSCAN(tf.keras.layers.Layer):
         # gather neighbors: (B,T,L,N,C) -> (B,T,L,N,K,C)
         x_tn = tf.gather(x_t, idx_safe, axis=3)
         mask_n = valid_n[tf.newaxis, tf.newaxis, tf.newaxis, :, :, tf.newaxis]  # (1,1,1,N,K,1)
-        x_tn = tf.where(mask_n, x_tn, pad_value)
+        x_tn = self._reduce_neighbors(tf.where(mask_n, x_tn, pad_value))
 
         out = tf.einsum("btlnkc,lkco->btno", x_tn, kernel)
         # (B,T,N,O) -> (B,N,T,O)
@@ -877,7 +936,7 @@ class TDSCAN(tf.keras.layers.Layer):
         valid_n = idx >= 0
         x_tn = tf.gather(x_t, idx_safe, axis=3)  # (B,T,L,N,K,C)
         mask_n = valid_n[tf.newaxis, tf.newaxis, tf.newaxis, :, :, tf.newaxis]
-        x_tn = tf.where(mask_n, x_tn, pad_value)
+        x_tn = self._reduce_neighbors(tf.where(mask_n, x_tn, pad_value))
 
         # Stage 2: per-time-slice spatial conv, then fake-quant the conv accumulator.
         spatial_acc = tf.einsum("btlnkc,lkco->btlno", x_tn, kernel)  # (B,T,L,N,O)
@@ -916,7 +975,7 @@ class TDSCAN(tf.keras.layers.Layer):
         x = tf.cast(x, tf.float32)
 
         if not self._quantization_enabled():
-            return self._call_float_with_kernel(x, self._full_kernel())
+            return self._call_float_with_kernel(x, self._forward_kernel())
 
         training_flag = self._resolve_training_flag(training)
         if tf.is_tensor(training_flag):
@@ -944,7 +1003,7 @@ class TDSCAN(tf.keras.layers.Layer):
         x = x.astype(np.float32, copy=False)
 
         _, _, num_frames, cin = x.shape
-        w_full = self._full_kernel().numpy().astype(np.float32, copy=False)  # (L,K,C,O)
+        w_full = self._forward_kernel().numpy().astype(np.float32, copy=False)  # (L,K,C,O); (L,R,C,O) for neighbor_reduce="max"
         _, _, cin_kernel, _ = w_full.shape
         if cin != cin_kernel:
             raise ValueError(f"Input channels ({cin}) do not match kernel channels ({cin_kernel}).")
@@ -971,9 +1030,9 @@ class TDSCAN(tf.keras.layers.Layer):
 
         x_tn = np.take(x_t, idx_safe, axis=3)  # (B,T,L,N,K,C)
         mask_n = valid_n[np.newaxis, np.newaxis, np.newaxis, :, :, np.newaxis]
-        x_tn = np.where(mask_n, x_tn, np.float32(self.pad_value))
+        x_tn = self._reduce_neighbors_numpy(np.where(mask_n, x_tn, np.float32(self.pad_value)))
 
-        # Sum over temporal taps, neighbor slots, and input channels.
+        # Sum over temporal taps, neighbor slots (rings for "max"), and input channels.
         out = np.einsum("btlnkc,lkco->btno", x_tn, w_full, optimize=True)
 
         # Match the public layer output layout: (B,T,N,O) -> (B,N,T,O).
@@ -1043,10 +1102,10 @@ class TDSCAN(tf.keras.layers.Layer):
 
         x_tn = tf.gather(x_t, idx_safe, axis=3)  # (B,T,L,N,K,C)
         mask_n = valid_n[tf.newaxis, tf.newaxis, tf.newaxis, :, :, tf.newaxis]
-        x_tn = tf.where(mask_n, x_tn, pad_int)
+        x_tn = self._reduce_neighbors(tf.where(mask_n, x_tn, pad_int))
 
         w_full_int = fixed_point_to_int(
-            self._full_kernel(),
+            self._forward_kernel(),
             qspec=weight_qspec,
             dtype=tf.int64,
             overflow_mode=self.overflow_mode,
@@ -1128,7 +1187,7 @@ class TDSCAN(tf.keras.layers.Layer):
             quantization_mode=self.fixed_point_quantization_mode,
         ).numpy())
         w_full_int = fixed_point_to_int(
-            self._full_kernel(),
+            self._forward_kernel(),
             qspec=weight_qspec,
             dtype=tf.int64,
             overflow_mode=self.overflow_mode,
@@ -1157,6 +1216,20 @@ class TDSCAN(tf.keras.layers.Layer):
                 dst_slice = slice(shift, num_frames)
                 src_slice = slice(0, num_frames - shift)
             has_valid_temporal_samples = dst_slice.stop > dst_slice.start
+
+            if self.neighbor_reduce == "max":
+                # TDSCAN-max: for each patch and each ring, the max over the patches of the ring at this tap (pad_value for a
+                # missing neighbour or a sample outside the window), times the weight of the ring. Written with explicit loops,
+                # independently of the TensorFlow path.
+                frames = np.full((batch_size, num_frames, self.N + 1, cin), pad_int, dtype=np.int64)       # index N: a missing neighbour
+                if has_valid_temporal_samples:
+                    frames[:, dst_slice, :self.N, :] = np.transpose(x_int[:, :, src_slice, :], (0, 2, 1, 3))
+                for n in range(self.N):
+                    for r, slots in enumerate(self._ring_slots):
+                        members = [neigh_idx[n, k] if neigh_idx[n, k] >= 0 else self.N for k in slots]
+                        ring_max = frames[:, :, members, :].max(axis=2)                                    # (B,T,C)
+                        spatial_acc[:, :, l, n, :] += np.einsum("btc,co->bto", ring_max, w_full_int[l, r], optimize=True)
+                continue
 
             for n in range(self.N): # loop over target pixels; for each one, gather its neighbors and apply the kernel
                 for k in range(self.K): # loop over neighbor slots; in the FPGA, these happen in parallel and then get summed into the spatial accumulator for this pixel
@@ -1255,6 +1328,7 @@ class TDSCAN(tf.keras.layers.Layer):
             "mean_penalty_target": self.mean_penalty_target,
             "std_penalty_lambda": self.std_penalty_lambda,
             "std_penalty_target": self.std_penalty_target,
+            "neighbor_reduce": self.neighbor_reduce,
         })
         # config.update({"input_geometry": self.input_geometry.to_dict()}) # not serializable
         pix_x = self.input_geometry.pix_x.to_value(u.m).tolist()

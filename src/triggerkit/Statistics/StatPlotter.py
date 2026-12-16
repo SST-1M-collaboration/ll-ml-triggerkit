@@ -1628,9 +1628,10 @@ class StatPlotter:
                 qmap = self._as_mapping(params.get("quantize_step")) or {}
                 conv_q = qmap.get("convolution_accumulator")
                 temp_q = qmap.get("temporal_accumulator")
+                kind = "TDmax" if params.get("neighbor_reduce") == "max" else "TD"      # TDSCAN-max: the max of each ring instead of its sum
                 if conv_q is not None and temp_q is not None:
-                    return f"{prefix} TD h{tdscan_id_short} [{conv_q}/{temp_q}]"
-                return f"{prefix} TD h{tdscan_id_short}"
+                    return f"{prefix} {kind} h{tdscan_id_short} [{conv_q}/{temp_q}]"
+                return f"{prefix} {kind} h{tdscan_id_short}"
         return f"{prefix} Config"
 
     def _report_chain_lines(self, config: ConfigType) -> List[Tuple[str, str]]:
@@ -1656,6 +1657,8 @@ class StatPlotter:
             st = str(stage).lower()
             if st == "tdscan":
                 parts = [f"eps_xy={params.get('eps_xy')}", f"eps_t={params.get('eps_t')}"]
+                if params.get("neighbor_reduce") == "max":
+                    parts.append("neighbor_reduce=max")
                 weights = params.get("ring_weights", params.get("kernel_weights"))
                 if weights is not None:
                     try:
@@ -4622,7 +4625,8 @@ class StatPlotter:
                 quantize_step_txt = self._format_quantize_step_label(params.get("quantize_step"))
                 id_txt = f" h{tdscan_id_short}" if tdscan_id_short is not None else ""
                 pad_txt = f" p={self._format_label_value(pad_value)}" if pad_value is not None else ""
-                label += f"td e{eps_xy}/{eps_t}{id_txt}{pad_txt}{quantize_txt}{quantize_step_txt}; "
+                kind = "tdmax" if params.get("neighbor_reduce") == "max" else "td"
+                label += f"{kind} e{eps_xy}/{eps_t}{id_txt}{pad_txt}{quantize_txt}{quantize_step_txt}; "
             elif st == "dbscan":
                 label += f"db eps={params.get('eps'):.2f} min={params.get('min_points')} t={params.get('time_norm'):.2f}; "
             elif st == "baselinesubstractor" or st == "fadc":

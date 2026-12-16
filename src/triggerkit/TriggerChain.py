@@ -254,7 +254,7 @@ class TriggerChain:
         the sums over the neighbours of each patch; ``mode`` (default ``"patch7"``), ``threshold_flower``.
     ``"tdscan"``
         the TDSCAN; ``eps_xy`` (rings of neighbours, default 1), ``eps_t`` (samples on each side, default 1), ``filters``, ``share_neighbors``, ``initializer``,
-        ``quantize_step``, ``overflow_mode``, ``quantization_mode``, ``rescale_shift``, ``pad_value``, ``fake_quant_accumulators`` and the penalties
+        ``quantize_step``, ``overflow_mode``, ``quantization_mode``, ``rescale_shift``, ``pad_value``, ``fake_quant_accumulators``, ``neighbor_reduce`` (``"sum"``, the default, or ``"max"``: the max of each ring instead of its sum, TDSCAN-max) and the penalties
         ``mean_penalty_lambda`` / ``mean_penalty_target`` / ``std_penalty_lambda`` / ``std_penalty_target``. ``quantize``, ``word_bits`` and ``frac_bits`` are refused.
     ``"score_quantizer"``
         ``edges``: the bin edges of the quantizer.
@@ -294,13 +294,14 @@ class TriggerChain:
         mean_penalty_target = kwargs.get('mean_penalty_target', 0.0)
         std_penalty_lambda = kwargs.get('std_penalty_lambda', 0.0)
         std_penalty_target = kwargs.get('std_penalty_target', 0.0)
+        neighbor_reduce = kwargs.get('neighbor_reduce', 'sum')
         if kwargs.get('quantize', None) is not None:
             raise ValueError("TDSCAN no longer accepts 'quantize'. Use quantize_step with an explicit 'input' qspec.")
         if kwargs.get('frac_bits', None) is not None or kwargs.get('word_bits', None) is not None:
             raise ValueError("TDSCAN no longer accepts 'word_bits'/'frac_bits'. Use quantize_step with explicit qspecs.")
         initializer = kwargs.get('initializer', tf.keras.initializers.RandomNormal(mean=1.0, stddev=0.5))
         neighbors = getTDSCANNeighbors(eps_xy=eps_xy, camera_name=self.camera_name, n_pixels=self.num_pixels)
-        tdscan_layer = TDSCAN(neighbors, eps_t=eps_t, eps_xy=eps_xy, filters=filters, share_neighbors=share_neighbors, input_geometry=self.last_geom, quantize_step=quantize_step, overflow_mode=overflow_mode, quantization_mode=quantization_mode, rescale_shift=rescale_shift, pad_value=pad_value, fake_quant_accumulators=fake_quant_accumulators, mean_penalty_lambda=mean_penalty_lambda, mean_penalty_target=mean_penalty_target, std_penalty_lambda=std_penalty_lambda, std_penalty_target=std_penalty_target, initializer=initializer)
+        tdscan_layer = TDSCAN(neighbors, eps_t=eps_t, eps_xy=eps_xy, filters=filters, share_neighbors=share_neighbors, input_geometry=self.last_geom, quantize_step=quantize_step, overflow_mode=overflow_mode, quantization_mode=quantization_mode, rescale_shift=rescale_shift, pad_value=pad_value, fake_quant_accumulators=fake_quant_accumulators, mean_penalty_lambda=mean_penalty_lambda, mean_penalty_target=mean_penalty_target, std_penalty_lambda=std_penalty_lambda, std_penalty_target=std_penalty_target, initializer=initializer, neighbor_reduce=neighbor_reduce)
         self.last_layer = tdscan_layer(self.last_layer)
         self.last_geom = tdscan_layer.output_geometry
         return tdscan_layer

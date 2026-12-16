@@ -216,7 +216,7 @@ to get the values before the maximum and the threshold. Continuing the snippet a
 
    fired = chain.model.predict(x, verbose=0)[:, 0] > 0.5            # the whole chain: max over camera and samples, then the threshold
 
-Steps 3 and 4 of the snippet above then apply unchanged. ``build_chain`` takes the other knobs of the TDSCAN too (``eps_xy``, ``eps_t``, ``share_neighbors``,
+Steps 3 and 4 of the snippet above then apply unchanged. ``build_chain`` takes the other knobs of the TDSCAN too (``eps_xy``, ``eps_t``, ``share_neighbors``, ``neighbor_reduce``,
 ``edges_func`` for edges that are not evenly spaced, ``edges_func=None`` for no input quantizer): see ``examples/tdscan_chain.py``.
 
 *Checked on dataset_hdf5_v1 (2026-12-03), the two blocks as written:* ``beta``, ``gamma`` and ``fired`` of TensorFlow are identical to the numpy ones, with the

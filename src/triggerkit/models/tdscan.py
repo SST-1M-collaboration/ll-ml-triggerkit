@@ -51,6 +51,9 @@ class TDSCANBody(TriggerBody):
     ----------
     eps_xy, eps_t, filters, share_neighbors, initializer :
         TDSCAN filter geometry / multi-start / weight init.
+    neighbor_reduce : {"sum", "max"}
+        How the patches of a ring enter the score: their sum (the deployed
+        TDSCAN, default) or their max (TDSCAN-max, needs ``share_neighbors``).
     edges_range, edges_num_bit, edges_func :
         Optional score-quantizer front-end (built when ``edges_func`` is given
         and the range/bits are non-trivial).
@@ -94,6 +97,7 @@ class TDSCANBody(TriggerBody):
         eps_t=1,
         filters=1,
         share_neighbors=True,
+        neighbor_reduce="sum",
         edges_range=(0.0, 0.0),
         edges_num_bit=0,
         edges_func=None,
@@ -122,7 +126,7 @@ class TDSCANBody(TriggerBody):
     ):
         self.base_kwargs = dict(
             eps_xy=eps_xy, eps_t=eps_t, filters=filters,
-            share_neighbors=share_neighbors,
+            share_neighbors=share_neighbors, neighbor_reduce=neighbor_reduce,
             edges_range=edges_range, edges_num_bit=edges_num_bit, edges_func=edges_func,
             subtract_value=subtract_value,
             subtract_quantize_step=subtract_quantize_step,
@@ -144,7 +148,7 @@ class TDSCANBody(TriggerBody):
 
     # ------------------------------------------------------------------ #
     def _add_branch(
-        self, chain, *, eps_xy, eps_t, filters, share_neighbors,
+        self, chain, *, eps_xy, eps_t, filters, share_neighbors, neighbor_reduce,
         edges_range, edges_num_bit, edges_func,
         subtract_value, subtract_quantize_step,
         subtract_overflow_mode, subtract_quantization_mode,
@@ -174,7 +178,7 @@ class TDSCANBody(TriggerBody):
         tdscan_layer = chain.add_stage(
             "tdscan",
             eps_xy=eps_xy, eps_t=eps_t, filters=filters,
-            initializer=initializer, share_neighbors=share_neighbors,
+            initializer=initializer, share_neighbors=share_neighbors, neighbor_reduce=neighbor_reduce,
             quantize_step=quantize_step, fake_quant_accumulators=fake_quant_accumulators,
             overflow_mode=overflow_mode, quantization_mode=quantization_mode,
             rescale_shift=rescale_shift, pad_value=pad_value,

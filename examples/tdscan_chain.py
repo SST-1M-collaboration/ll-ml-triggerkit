@@ -64,7 +64,7 @@ TAU = 1037 / 128   # register 1037: fires on a score >= 8.109375 (the statistics
 
 def build_chain(
     gamma_files, nsb_files=None, *, num_samples=None, datacube_samples=None,
-    eps_xy=EPS_XY, eps_t=EPS_T, filters=FILTERS, share_neighbors=SHARE_NEIGHBORS,
+    eps_xy=EPS_XY, eps_t=EPS_T, filters=FILTERS, share_neighbors=SHARE_NEIGHBORS, neighbor_reduce="sum",
     edges_range=EDGES_RANGE, edges_num_bit=EDGES_NUM_BIT, edges_func=EDGES_FUNC,
     quantize_step=QUANTIZE_STEP, fake_quant_accumulators=FAKE_QUANT_ACCUMULATORS,
     overflow_mode=OVERFLOW_MODE, quantization_mode=QUANTIZATION_MODE,
@@ -81,12 +81,13 @@ def build_chain(
     above); pass any of them to change ONE knob for an experiment without
     touching this file. ``num_samples`` / ``datacube_samples`` go to ``TriggerChain`` (the samples the chain
     looks at and the samples of the data, e.g. ``num_samples=34, datacube_samples=50`` for a cascade on real data). ``ring_weights=None`` keeps the build-time init instead
-    of pinning; ``tau=None`` keeps the initial tau (e.g. before re-tuning it).
+    of pinning; ``tau=None`` keeps the initial tau (e.g. before re-tuning it). ``neighbor_reduce="max"`` builds the TDSCAN-max (the max of each ring instead of its
+    sum): the deployed weights and tau were trained for the sum, so pass ``ring_weights=None, tau=None`` and train it.
     """
     sizes = {k: v for k, v in (("num_samples", num_samples), ("datacube_samples", datacube_samples)) if v is not None}    # e.g. 34 of the 50 samples of real data
     chain = TriggerChain(gamma_files, simtel_nsb_path=nsb_files, **sizes)
     handles = TDSCANBody(
-        filters=filters, eps_xy=eps_xy, eps_t=eps_t, share_neighbors=share_neighbors,
+        filters=filters, eps_xy=eps_xy, eps_t=eps_t, share_neighbors=share_neighbors, neighbor_reduce=neighbor_reduce,
         edges_range=edges_range, edges_num_bit=edges_num_bit, edges_func=edges_func,
         quantize_step=quantize_step, fake_quant_accumulators=fake_quant_accumulators,
         overflow_mode=overflow_mode, quantization_mode=quantization_mode,
