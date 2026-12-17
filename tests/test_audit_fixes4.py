@@ -143,21 +143,38 @@ def test_a_fold_that_read_no_gamma_adds_no_gamma_shower(tmp_path):
 
 
 def test_an_infinite_nsb_score_does_not_kill_the_normalised_rate_plot(tmp_path):
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
     from test_statplotter import CHAIN
+    from triggerkit.Statistics.report import _Report
+    from triggerkit.Statistics.StatPlotter import _FOLD_UNSET
     w = H5StatsWriter(str(tmp_path / "s.h5"), trigger_chain=CHAIN, camera_name="DigiCam")
     rows = w.append_events({"particle": np.r_[np.ones(50), np.zeros(50)].astype(np.uint8), "event_id": np.arange(100), "n_pe": np.full(100, 50, np.float32)})
     w.begin_fold("all")
     w.append_scores(0, rows, score=np.r_[np.arange(50), np.arange(49), np.inf].astype(np.float32))
     w.close(window_sec=2e-7)
     sp = _plotter(tmp_path)
-    sp.initPlotTriggerRateVsThresholdNormalized()
-    sp.addPlotTriggerRateVsThresholdNormalized(CHAIN)
-    lines = [l for l in plt.gca().get_lines() if len(l.get_xdata()) > 2]
-    assert lines and np.nanmax(lines[0].get_xdata()) == pytest.approx(1.0)        # nothing was drawn: every point was divided by +inf
-    plt.close("all")
+    fig = _Report(sp, None).trigger_rate_vs_threshold_normalized([(CHAIN, "chain", _FOLD_UNSET)], "t")
+    curves = [trace for trace in fig["data"] if len(trace["x"]) > 2]
+    assert curves and max(curves[0]["x"]) == pytest.approx(1.0) and min(curves[0]["x"]) == pytest.approx(0.0)      # nothing was drawn: every point was divided by +inf
+
+
+def test_the_normalised_rate_figure_keeps_a_chain_with_negative_scores_and_reads_it_at_the_target_rate(tmp_path):
+    from test_statplotter import CHAIN
+    from triggerkit.Statistics.report import _Report
+    from triggerkit.Statistics.StatPlotter import _FOLD_UNSET
+    w = H5StatsWriter(str(tmp_path / "s.h5"), trigger_chain=CHAIN, camera_name="DigiCam")
+    rows = w.append_events({"particle": np.r_[np.ones(50), np.zeros(100)].astype(np.uint8), "event_id": np.arange(150), "n_pe": np.full(150, 50, np.float32)})
+    w.begin_fold("all")
+    w.append_scores(0, rows, score=np.r_[np.arange(50), -np.arange(1, 101)].astype(np.float32))        # the NSB scores of a CNN: all negative, -100 to -1
+    w.close(window_sec=2e-7)
+    sp = _plotter(tmp_path)
+    target = 0.25 / 2e-7                                                   # a quarter of the NSB windows
+    fig = _Report(sp, target).trigger_rate_vs_threshold_normalized([(CHAIN, "cnn", _FOLD_UNSET)], "t")
+    curve = fig["data"][0]
+    assert min(curve["x"]) == pytest.approx(0.0) and max(curve["x"]) == pytest.approx(1.0)      # it was left out: its largest threshold is negative
+    assert curve["name"] == "cnn; 1250.0 kHz"                             # the rate at the target, not at the threshold of the description (2.0: no window passes)
+    threshold = sp._resolve_trigger_strategy(sp.get_results(CHAIN), target_rate_hz=target)["score_threshold"]
+    marks = [shape for shape in fig["layout"]["shapes"] if shape["line"]["dash"] == "dot"]
+    assert len(marks) == 1 and marks[0]["x0"] == pytest.approx((threshold + 100.0) / 99.0, abs=0.02)     # the dotted line sits at that threshold, on the same scale
 
 
 def test_efficiency_vs_rate_without_the_metric_or_its_bins_gives_the_curve_of_all_gammas(tmp_path):

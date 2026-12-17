@@ -83,10 +83,6 @@ def main():
     print(f"Base-config score threshold for {TARGET_RATE_HZ:.0f} Hz: "
           f"{score_threshold} (predicted {predicted_rate_hz:.1f} Hz)")
 
-    plotter.init_plot(target_rate_hz=TARGET_RATE_HZ)
-    for config in PLOT_CONFIGS:
-        plotter.add_plot(config)
-
     # generateReport embeds the cross-validation (per-fold leakage) graph as its
     # own section whenever a config carries a /folds group -- no separate file.
     report_path = plotter.generateReport(
@@ -95,8 +91,6 @@ def main():
         target_rate_hz=TARGET_RATE_HZ,
         legend_overrides=LEGENDS,
         generate_pdf=True,
-        presentation_svg=True,
-        generate_html=False,
         title="SST-1M Trigger Statistics Report",
     )
     print(f"Report written: {report_path}")

@@ -2,8 +2,26 @@ Reports
 =======
 
 A report compares several statistics files: efficiency against the number of photoelectrons and against the energy, rate against threshold, ROC curve,
-effective area, the cross-validation folds, ... It is made by :class:`triggerkit.Statistics.StatPlotter.StatPlotter` (matplotlib), as a PDF, a Markdown
-file (always written, next to the plots) and an HTML page (``generate_html``, on by default). Every figure is also saved as a PNG and an SVG in the output folder.
+effective area, the cross-validation folds, ... It is ONE HTML page of interactive figures (Plotly), made by
+:meth:`triggerkit.Statistics.StatPlotter.StatPlotter.generateReport`.
+
+.. list-table:: What is written under ``output_dir``
+   :header-rows: 1
+
+   * - File
+     - What it is
+   * - ``report.html``
+     - the report: one file that holds everything (plotly.js included), to open in a browser or to send
+   * - ``figures/<name>.html``
+     - every figure alone on a page that fills the window (they share ``figures/plotly.min.js``)
+   * - ``figures/<name>.svg``
+     - every figure as a vector image, as it first appears (``save_svg``, needs Chromium)
+   * - ``report.pdf``
+     - the page printed, one figure per page (``generate_pdf``, needs Chromium)
+
+In a figure: a click on a legend entry hides or shows its curve, a double click keeps only that curve, the wheel or a drag zooms, a double click on the axes
+resets the view, and the camera button saves the figure as SVG. The legend is placed inside the axes where it covers no curve, under them when there is no such
+place.
 
 .. code-block:: python
 
@@ -13,8 +31,24 @@ file (always written, next to the plots) and an HTML page (``generate_html``, on
    path = plotter.generateReport(
        configs=[(CONFIG_PATCH7, "rot0_original_medium"), (CONFIG_TDSCAN, "rot0_original_medium")],
        output_dir="reports/my_report", target_rate_hz=50_000.0,
-       legend_overrides=["PATCH7", "TDSCAN"], generate_pdf=True, generate_html=False,
-       title="SST-1M trigger statistics", cross_validation_condition="medium", effective_area_expected_N=None)
+       legend_overrides=["PATCH7", "TDSCAN"],
+       title="SST-1M trigger statistics", cross_validation_condition="medium", effective_area_expected_N=None)      # -> reports/my_report/report.html
+
+A figure in a slide (Marp with ``--html``, or any HTML page):
+
+.. code-block:: html
+
+   <iframe src="figures/ratio_efficiency_npe.html" style="width:100%; height:520px; border:0;"></iframe>
+
+Copy the figure page AND ``plotly.min.js`` next to each other. To choose the curves a slide starts with, add ``?hide=`` or ``?show=`` to the address, with words
+of the legend separated by commas (the curves stay in the legend, a click brings them back):
+
+.. code-block:: html
+
+   <iframe src="figures/ratio_efficiency_npe.html?hide=HexCNN" style="width:100%; height:520px; border:0;"></iframe>
+   <iframe src="figures/ratio_efficiency_npe.html?show=PATCH7,HexCNN" style="width:100%; height:520px; border:0;"></iframe>
+
+Marp needs ``--html`` for the HTML output, the PDF output and the preview alike. For a slide that must also print (PDF of the deck), use ``figures/ratio_efficiency_npe.svg``.
 
 What the pieces are
 -------------------
@@ -42,8 +76,12 @@ What the pieces are
    have different NSB, as for a cascade (``tdscan50k`` against the triggerless one).
 ``cross_validation_condition``
    the condition whose folds are drawn in the cross-validation sections (here ``"medium"``).
-``generate_pdf``, ``generate_html``, ``save_svg``, ``vector_plots``
-   the output formats.
+``generate_pdf``, ``save_svg``
+   (default ``True``) the PDF and the SVG files. Both are drawn by a headless Chromium or Chrome found on the machine; without one a line says so and the HTML
+   report is written all the same. A Chromium installed as a snap only reads and writes under the home folder. No PNG is written.
+``n_pe_x_range``, ``n_pe_bins``, ``energy_x_range``, ``energy_bins``, ``n_pe_ratio_x_view``
+   the bins of the efficiency figures (logarithmic). ``n_pe_ratio_x_view`` (default 20 to 150) is the part of the axis "Efficiency Ratio vs Npe" shows at first;
+   its bins are those of the absolute figure.
 ``effective_area_expected_N``, ``effective_area_emin_tev``, ``effective_area_emax_tev``, ``effective_area_expected_slope``, ``effective_area_a_gen_m2``
    the effective area is ``A_gen x triggered / thrown`` per energy bin, the thrown showers being spread as ``E^-slope`` over ``[emin, emax]``: these must be the
    generation range, spectral index and area of the simulation (defaults 0.2 to 800 TeV, slope 2). The number of showers thrown is read from the statistics file
@@ -56,8 +94,11 @@ Sections of the report
 
 Configurations; NSB trigger rate against threshold (and normalised); gamma efficiency against the NSB rate; effective area; absolute efficiency and ratio against
 ``n_pe`` and against the energy, for gammas, protons and muons; ``n_pe`` and energy distributions; ROC curve (gamma against NSB); the cross-validation of each
-chain and of all of them (the deviation from the reference fold, in sigma); ``n_pe`` against energy; gamma efficiency against the impact distance; the efficiency
-maps over the camera; one independent rate-against-threshold scan per configuration.
+chain and of all of them (the deviation from the reference fold, in sigma); ``n_pe`` against energy; gamma efficiency against the impact distance; and for each
+chain its score quantizer, the distribution of its score, its efficiency map (energy, impact distance) and its own rate-against-threshold scan.
+
+A figure that compares chains is only drawn when their files hold the same number of events and the same ``n_pe`` distribution; otherwise it is listed under
+"Skipped items".
 
 Two typical reports
 -------------------
@@ -91,9 +132,42 @@ Two typical reports
        configs=[(config, "rot0_original_medium") for config in (CONFIG_PATCH7, CONFIG_TDSCAN, cnn_config("stats/hexcnn"), cnn_config("stats/hexcnn_cascade"))],
        output_dir="reports/cascade_7khz", target_rate_hz=7_000.0,
        legend_overrides=["PATCH7", "TDSCAN", "HexCNN, no TDSCAN in front", "TDSCAN + HexCNN (cascade)"],
-       generate_pdf=True, generate_html=False, title="Cascade TDSCAN + HexCNN, 7 kHz of NSB at the output",
+       title="Cascade TDSCAN + HexCNN, 7 kHz of NSB at the output",
        cross_validation_condition="medium", effective_area_expected_N=None, common_folds_only=False)
 
-A config is the chain as the file stores it: print ``StatsFile(path).trigger_chain`` to copy it. The report is written to ``output_dir`` (``report.pdf``, ``report.md`` and the figures).
+A config is the chain as the file stores it: print ``StatsFile(path).trigger_chain`` to copy it. The report is written to ``output_dir`` (see the table at the top).
 
 Compare files made with the same reading order and the same gamma files, as the report compares them event by event.
+
+Chains with an FPGA implementation
+----------------------------------
+
+A chain can be given as a :class:`~triggerkit.Statistics.chains.Chain`, which carries its label and, when it has an FPGA implementation, its timing:
+
+.. code-block:: python
+
+   from triggerkit.Statistics.chains import Chain, FpgaTiming
+
+   chains = [
+       Chain(CONFIG_PATCH7, label="PATCH7", fpga=FpgaTiming(clock_ns=4.0, interval_cycles=1, latency_cycles=6)),
+       Chain(cnn_config, label="HexCNN per board, QAT ring",
+             fpga=FpgaTiming(clock_ns=4.0, interval_cycles=330, latency_cycles=358, source="Vitis HLS + Vivado OOC")),
+   ]
+   plotter.generateReport(configs=chains, output_dir="report", target_rate_hz=50_000, fpga_output_rate_hz=7_000)
+
+With ``fpga_output_rate_hz`` (the trigger rate the output can send), the chains with a timing get the section "Absolute Efficiency vs Npe under the FPGA
+Limits". It is a hypothetical case without pre-trigger: each chain is fed with pure NSB, as many windows per second as its implementation can take
+(``1 / (interval_cycles x clock_ns)``, at most one window of the statistics per window duration: a streaming design sees them all), and its threshold is
+lowered until its output is the output rate. A chain that can take fewer windows lets a larger share through. A table gives, for each chain, the input
+rate, the share let through, the output rate and the gammas fired / read. The latency is shown, it does not limit the rate. A cascade (a CNN behind a
+pre-trigger) is not computed: it needs statistics of the CNN on the noise the pre-trigger lets through.
+
+The numbers without the figures
+-------------------------------
+
+``StatPlotter`` draws nothing itself (it has no matplotlib): the figures are made by :mod:`triggerkit.Statistics.report` from the numbers it computes, which are
+also there for your own use: :meth:`~triggerkit.Statistics.StatPlotter.StatPlotter.find_score_threshold_for_target_rate`,
+:meth:`~triggerkit.Statistics.StatPlotter.StatPlotter.get_trigger_rate_curve`, :meth:`~triggerkit.Statistics.StatPlotter.StatPlotter.getEfficiencyVsTriggerRateCurves`,
+:meth:`~triggerkit.Statistics.StatPlotter.StatPlotter.compute_efficiency_absolute` and :meth:`~triggerkit.Statistics.StatPlotter.StatPlotter.compute_efficiency_ratio`.
+A Plotly figure of your own goes through :mod:`triggerkit.Statistics.figures` (the curves, axes and colours of the report) and
+:class:`triggerkit.Statistics.html_report.HtmlReport` (the page).

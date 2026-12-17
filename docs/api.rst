@@ -3,7 +3,7 @@ API reference
 
 The pages below are made from the docstrings of the code. The heavy packages (TensorFlow, Keras, ctapipe, ...) are not imported to build them, so a class that
 derives from a Keras layer shows its own text only. :class:`~triggerkit.TriggerChain.TriggerChain` and
-:class:`~triggerkit.Statistics.StatPlotter.StatPlotter` are the two large classes: the chain itself, and the plots and reports.
+:class:`~triggerkit.Statistics.StatPlotter.StatPlotter` are the two large classes: the chain itself, and the numbers and the report of its statistics files.
 
 The chain
 ---------
@@ -40,6 +40,10 @@ Statistics
    triggerkit.Statistics.metrics
    triggerkit.Statistics.folds
    triggerkit.Statistics.StatPlotter
+   triggerkit.Statistics.chains
+   triggerkit.Statistics.report
+   triggerkit.Statistics.figures
+   triggerkit.Statistics.html_report
 
 Camera, files and real data
 ---------------------------

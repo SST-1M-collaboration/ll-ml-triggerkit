@@ -20,7 +20,9 @@ hdf5plugin = "*"
 # pytables and eventio: the converters (triggerkit-convert, triggerkit-merge) write with pytables and read simtel files with eventio; ctapipe brings both, they are declared because the code imports them.
 tables = "*"
 eventio = "*"
+# The viewer and TriggerChain draw with matplotlib. The statistics report and the night report do not: their figures are Plotly (interactive HTML, plotly.js comes with the package).
 matplotlib = "*"
+plotly = ">=6"
 # >= 7: sst1mpipe 0.32 (pyirf 0.14).
 astropy = ">=7"
 setproctitle = "*"
@@ -70,7 +72,7 @@ build-backend = "poetry.core.masonry.api"
 testpaths = ["tests"]
 # pytest-filter-subpackage (pulled in by astropy/ctapipe test deps) breaks on pytest 9
 addopts = "-p no:pytest_filter_subpackage"
-# third-party deprecation noise (matplotlib's mathtext via pyparsing) from rendering the report
+# third-party deprecation noise (matplotlib's mathtext via pyparsing) from the matplotlib figures of the viewer
 filterwarnings = [
     "ignore::DeprecationWarning:pyparsing.*",
     "ignore::DeprecationWarning:matplotlib.*",

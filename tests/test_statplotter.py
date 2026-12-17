@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from triggerkit.Statistics.H5StatsWriter import H5StatsWriter
+from triggerkit.Statistics.report import _Report
 from triggerkit.Statistics.StatPlotter import StatPlotter, _FOLD_UNSET
 
 CHAIN = [("threshold", {"threshold": 2.0, "binary": True, "comparison": "gt"})]
@@ -130,16 +131,15 @@ def test_compute_statistics_refuses_the_no_nsb_combination():
 CHAIN_B = [("threshold", {"threshold": 3.0, "binary": True, "comparison": "gt"})]
 
 
-def test_active_fold_is_reset_after_a_plot(tmp_path):
+def test_active_fold_is_reset_after_a_report(tmp_path):
     write_stats(tmp_path / "s.h5")
     sp = plotter(tmp_path)
-    sp._apply_fold_override("b")                  # what a queued item with a fold does
-    assert sp._fold_filter == "b"
-    sp.showPlot(filename=None, show=False)        # nothing queued: just finalizes the figure
+    sp.generateReport(configs=[(CHAIN, "b")], output_dir=str(tmp_path / "r1"), target_rate_hz=1e5, effective_area_expected_N=400,
+                      generate_pdf=False, save_svg=False, cross_validation=False)        # an entry read under the fold "b"
     assert sp._fold_filter == sp._default_fold is None
     sp2 = plotter(tmp_path, fold="a")
-    sp2._apply_fold_override("b")
-    sp2.showPlot(filename=None, show=False)
+    sp2.generateReport(configs=[(CHAIN, "b")], output_dir=str(tmp_path / "r2"), target_rate_hz=1e5, effective_area_expected_N=400,
+                       generate_pdf=False, save_svg=False, cross_validation=False)
     assert sp2._fold_filter == "a"                # back to the constructor's fold
 
 
@@ -147,21 +147,18 @@ def test_non_comparable_configs_do_not_produce_a_blank_report_figure(tmp_path):
     write_stats(tmp_path / "a.h5", folds=("all",), n=400)
     write_stats(tmp_path / "b.h5", folds=("all",), n=300, chain=CHAIN_B)     # different sample size
     sp = plotter(tmp_path)
-    out = tmp_path / "plot.png"
     items = [(CHAIN, "A", _FOLD_UNSET), (CHAIN_B, "B", _FOLD_UNSET)]
-    assert sp._report_render_queued_plot(items, plot_type="absolute", filename=str(out), show=False) is False
-    assert not out.exists()
+    assert _Report(sp, 1e5).combined("absolute", items, "t", metrics="n_pe", x_range=(20, 350), y_range=(0.0, 1.05), bins=20) is None
 
 
 def test_comparable_configs_do_render(tmp_path):
     write_stats(tmp_path / "a.h5", folds=("all",), n=400)
     write_stats(tmp_path / "b.h5", folds=("all",), n=400, chain=CHAIN_B)     # same events, other chain
     sp = plotter(tmp_path)
-    out = tmp_path / "plot.png"
     items = [(CHAIN, "A", _FOLD_UNSET), (CHAIN_B, "B", _FOLD_UNSET)]
-    assert sp._report_render_queued_plot(items, plot_type="absolute", filename=str(out), show=False,
-                                         metrics="n_pe", target_rate_hz=1e5) is True
-    assert out.stat().st_size > 0
+    fig = _Report(sp, 1e5).combined("absolute", items, "t", metrics="n_pe", x_range=(20, 350), y_range=(0.0, 1.05), bins=20)
+    assert [trace["name"].split(";")[0] for trace in fig["data"]] == ["A", "B"] and fig["legend"] == "auto"
+    assert all(len(trace["x"]) == len(trace["y"]) == len(trace["error_y"]["array"]) > 0 for trace in fig["data"])     # points with their Wilson bars
 
 
 def test_sanity_check_scans_each_file_once(tmp_path):
@@ -182,24 +179,22 @@ def test_sanity_check_scans_each_file_once(tmp_path):
 
 
 def test_generate_report_end_to_end(tmp_path):
-    """Smoke test of the whole report (all plots, markdown, HTML and PDF) on synthetic stats."""
+    """Smoke test of the whole report (every figure, the HTML page, the page of each figure) on synthetic stats."""
     folds = ("rot0_original_medium", "rot120_original_medium")
     write_stats(tmp_path / "a.h5", folds=folds, n=400)
     write_stats(tmp_path / "b.h5", folds=folds, n=400, chain=CHAIN_B)
     sp = plotter(tmp_path, fold=folds[0])
     out = tmp_path / "report"
     result = sp.generateReport(configs=[CHAIN, CHAIN_B], output_dir=str(out), target_rate_hz=1e5,
-                               legend_overrides=["A", "B"], effective_area_expected_N=400,
-                               generate_pdf=True, generate_html=True, vector_plots=True, save_svg=False)
-    assert result.endswith("report.pdf") and (out / "report.pdf").stat().st_size > 0   # PDF when it succeeded
-    md = (out / "report.md").read_text()
-    for section in ("Absolute Efficiency vs Npe", "Effective Area", "ROC Curve", "Cross-Validation",
-                    "Individual Trigger Rate Scans"):
-        assert section in md
-    assert "Skipped Items" not in md
-    assert (out / "report.html").stat().st_size > 0
-    for png in ("roc_curves.png", "cross_validation_1.png", "cross_validation_2.png", "cross_validation_all.png", "effective_area.png"):
-        assert (out / png).stat().st_size > 0
+                               legend_overrides=["A", "B"], effective_area_expected_N=400, generate_pdf=False, save_svg=False)
+    assert result == str(out / "report.html")
+    page = (out / "report.html").read_text()
+    for section in ("Absolute Efficiency vs Npe", "Effective Area", "ROC Curve", "Cross-Validation", "NSB Trigger Rate vs Threshold — A"):
+        assert section in page
+    assert "Skipped items" not in page
+    for name in ("roc_curves", "cross_validation_1", "cross_validation_2", "cross_validation_all", "effective_area"):
+        assert (out / "figures" / f"{name}.html").stat().st_size > 0
+    assert (out / "figures" / "plotly.min.js").stat().st_size > 1_000_000        # the pages of one figure share it
     assert sp._fold_filter == folds[0]                  # constructor's fold restored
 
 
@@ -208,11 +203,10 @@ def test_report_lists_unplottable_sections_instead_of_blank_figures(tmp_path):
     write_stats(tmp_path / "b.h5", folds=("all",), n=300, chain=CHAIN_B)       # not comparable
     sp = plotter(tmp_path)
     out = tmp_path / "report"
-    sp.generateReport(configs=[CHAIN, CHAIN_B], output_dir=str(out), target_rate_hz=1e5,
-                      generate_pdf=False, generate_html=False, save_svg=False, vector_plots=False)
-    md = (out / "report.md").read_text()
-    assert "Skipped Items" in md and "not drawn" in md
-    assert not (out / "absolute_efficiency_npe.png").exists()
+    sp.generateReport(configs=[CHAIN, CHAIN_B], output_dir=str(out), target_rate_hz=1e5, generate_pdf=False, save_svg=False)
+    page = (out / "report.html").read_text()
+    assert "Skipped items" in page and "not drawn" in page
+    assert not (out / "figures" / "absolute_efficiency_npe.html").exists()
 
 
 # --- gate share: share of the triggered gammas that also pass a per-event pass/fail file ---------------------------------
@@ -254,33 +248,32 @@ def test_gate_share_refuses_files_with_different_events(tmp_path):
 
 
 def _report(sp, out, **kw):
-    sp.generateReport(configs=[CHAIN], output_dir=str(out), target_rate_hz=1e5, effective_area_expected_N=400,
-                      generate_pdf=False, generate_html=False, save_svg=False, vector_plots=False,
+    sp.generateReport(configs=[CHAIN], output_dir=str(out), target_rate_hz=1e5, effective_area_expected_N=400, generate_pdf=False, save_svg=False,
                       cross_validation=False, **kw)
-    return (out / "report.md").read_text()
+    return (out / "report.html").read_text()
 
 
 def test_report_without_gate_configs_is_unchanged(tmp_path):
     write_gate_pair(tmp_path)
     md = _report(plotter(tmp_path), tmp_path / "plain")
-    assert "Passing the Gate" not in md and not (tmp_path / "plain" / "gate_share_npe.png").exists()
+    assert "Passing the Gate" not in md and not (tmp_path / "plain" / "figures" / "gate_share_npe.html").exists()
 
 
 def test_report_with_a_gate_draws_the_share_section(tmp_path):
     write_gate_pair(tmp_path)
     md = _report(plotter(tmp_path), tmp_path / "gated", gate_configs=[(GATE_CHAIN, "valid Hillas")], gate_min_triggered=1)
     assert "Share of Triggered Gammas Passing the Gate vs Npe" in md
-    assert (tmp_path / "gated" / "gate_share_npe.png").stat().st_size > 0
+    assert (tmp_path / "gated" / "figures" / "gate_share_npe.html").stat().st_size > 0
     assert "Share of Triggered Gammas Passing the Gate vs Energy" in md
-    assert (tmp_path / "gated" / "gate_share_energy.png").stat().st_size > 0
+    assert (tmp_path / "gated" / "figures" / "gate_share_energy.html").stat().st_size > 0
 
 
 def test_report_survives_a_gate_that_is_missing_or_incompatible(tmp_path):
     write_gate_pair(tmp_path, shift_ids=True)
     other = [("hillas_gate", {"min_pixels": 99}), ("threshold", {"threshold": 0.5, "binary": True, "comparison": "gt"})]
     md = _report(plotter(tmp_path), tmp_path / "bad", gate_configs=[(other, "absent"), (GATE_CHAIN, "shifted")])
-    assert "Skipped Items" in md and "absent: configuration not found" in md and "same gamma events" in md
-    assert not (tmp_path / "bad" / "gate_share_npe.png").exists()
+    assert "Skipped items" in md and "absent: configuration not found" in md and "same gamma events" in md
+    assert not (tmp_path / "bad" / "figures" / "gate_share_npe.html").exists()
 
 
 def test_gate_configs_must_be_config_label_pairs(tmp_path):
@@ -338,16 +331,15 @@ def test_report_draws_the_particle_efficiency_plots(tmp_path):
     write_particles(tmp_path / "p.h5")
     sp = plotter(tmp_path, fold="rot0_original_m")
     out = tmp_path / "report"
-    sp.generateReport(configs=[CHAIN], output_dir=str(out), target_rate_hz=1e5, effective_area_expected_N=300,
-                      generate_pdf=False, generate_html=False, save_svg=False)
-    md = (out / "report.md").read_text()
+    sp.generateReport(configs=[CHAIN], output_dir=str(out), target_rate_hz=1e5, effective_area_expected_N=300, generate_pdf=False, save_svg=False)
+    md = (out / "report.html").read_text()
     assert "Efficiency of Gammas, Protons and Muons vs NSB Rate" in md and "vs Energy" in md
-    for png in ("particle_efficiency_vs_rate.png", "particle_efficiency_vs_energy.png", "particle_efficiency_vs_npe.png"):
-        assert (out / png).stat().st_size > 0
+    for name in ("particle_efficiency_vs_rate", "particle_efficiency_vs_energy", "particle_efficiency_vs_npe"):
+        assert (out / "figures" / f"{name}.html").stat().st_size > 0
     # a full page per shower type, like the gammas': absolute and ratio, against n_pe and energy
     for kind in ("proton", "muon"):
-        for png in (f"absolute_efficiency_npe_{kind}.png", f"absolute_efficiency_energy_{kind}.png"):
-            assert (out / png).stat().st_size > 0
+        for name in (f"absolute_efficiency_npe_{kind}", f"absolute_efficiency_energy_{kind}"):
+            assert (out / "figures" / f"{name}.html").stat().st_size > 0
         assert f"{kind.capitalize()}: Absolute Efficiency vs Npe" in md
     assert sp._report_kind == "gamma"                     # restored after the sections
 
@@ -359,12 +351,11 @@ def test_report_draws_the_particle_ratio_plots(tmp_path):
     write_particles(tmp_path / "b.h5", chain=chain_b, score_seed=7)
     sp = plotter(tmp_path, fold="rot0_original_m")
     sp.generateReport(configs=[CHAIN, chain_b], output_dir=str(out), target_rate_hz=1e5, effective_area_expected_N=300,
-                      legend_overrides=["base", "other"], generate_pdf=False, generate_html=False, save_svg=False)
-    md = (out / "report.md").read_text()
+                      legend_overrides=["base", "other"], generate_pdf=False, save_svg=False)
+    md = (out / "report.html").read_text()
     assert "Efficiency Ratio to the Base Trigger vs NSB Rate" in md and "Ratio to the Base Trigger vs Energy" in md
-    for png in ("particle_ratio_vs_rate.png", "particle_ratio_vs_energy.png", "particle_ratio_vs_npe.png",
-                "ratio_efficiency_npe_proton.png", "ratio_efficiency_energy_muon.png"):
-        assert (out / png).stat().st_size > 0
+    for name in ("particle_ratio_vs_rate", "particle_ratio_vs_energy", "particle_ratio_vs_npe", "ratio_efficiency_npe_proton", "ratio_efficiency_energy_muon"):
+        assert (out / "figures" / f"{name}.html").stat().st_size > 0
 
 
 def test_a_config_pinned_by_uuid_picks_its_run_among_runs_with_the_same_chain(tmp_path):
@@ -387,3 +378,100 @@ def test_a_config_pinned_by_uuid_picks_its_run_among_runs_with_the_same_chain(tm
     sp_pinned = StatPlotter(base_reference_config=pinned(first), stat_folder=[str(tmp_path / "a"), str(tmp_path / "b")])
     assert sp_pinned.base_config_result["uuid"] == first
     assert sp_pinned._is_base_config(chain=pinned(first)) and not sp_pinned._is_base_config(chain=pinned(second))
+
+
+def test_a_report_of_two_folds_draws_each_fold_then_both_with_shaded_colours(tmp_path):
+    """Several folds in ``configs`` (an NSB condition per fold): one figure per fold and one with all of them, the colour of the chain lighter then darker."""
+    write_stats(tmp_path / "s.h5", folds=("a", "b"))
+    sp = plotter(tmp_path)
+    out = tmp_path / "report"
+    sp.generateReport(configs=[(CHAIN, "a"), (CHAIN, "b")], output_dir=str(out), target_rate_hz=1e5, legend_overrides=["low", "high"],
+                      effective_area_expected_N=400, generate_pdf=False, save_svg=False, cross_validation=False)
+    for name in ("absolute_efficiency_npe__a", "absolute_efficiency_npe__b", "absolute_efficiency_npe__overlay", "gamma_efficiency_vs_rate_all__overlay"):
+        assert (out / "figures" / f"{name}.html").stat().st_size > 0
+    assert not (out / "figures" / "absolute_efficiency_npe.html").exists()
+    page = (out / "report.html").read_text()
+    assert "Absolute Efficiency vs Npe — a" in page and "Absolute Efficiency vs Npe — all conditions overlaid" in page
+    overlay = _Report(sp, 1e5)
+    sp._shade_by_fold_active = True
+    try:
+        fig = overlay.combined("absolute", [(CHAIN, "low", "a"), (CHAIN, "high", "b")], "t", metrics="n_pe", x_range=(20, 350), y_range=(0.0, 1.05), bins=20)
+    finally:
+        sp._shade_by_fold_active = False
+    colours = [trace["line"]["color"] for trace in fig["data"]]
+    assert len(colours) == 2 and colours[0] != colours[1]            # the same chain, a lighter then a darker shade of its colour
+    assert all(trace["line"]["dash"] == "solid" for trace in fig["data"])
+
+
+# ---------------------------------------------------------------------------------------------------------- chains with an FPGA timing
+def test_the_maximum_rate_of_an_fpga_implementation_is_one_over_interval_times_clock():
+    from triggerkit.Statistics.chains import FpgaTiming
+    timing = FpgaTiming(clock_ns=4.0, interval_cycles=330, latency_cycles=358)
+    assert timing.max_rate_hz == pytest.approx(1e9 / 1320)
+    assert timing.latency_us == pytest.approx(1.432)
+    with pytest.raises(ValueError):
+        FpgaTiming(clock_ns=0.0, interval_cycles=330)
+    with pytest.raises(ValueError):
+        FpgaTiming(clock_ns=4.0, interval_cycles=0)
+
+
+def _fpga_report(tmp_path, chains, **kw):
+    out = tmp_path / "report"
+    sp = plotter(tmp_path)
+    sp.generateReport(configs=chains, output_dir=str(out), target_rate_hz=1e5, effective_area_expected_N=400, generate_pdf=False, save_svg=False, **kw)
+    return sp, (out / "report.html").read_text(), out / "figures" / "absolute_efficiency_npe_fpga_rate.html"
+
+
+def test_a_chain_fed_at_its_fpga_rate_lowers_its_threshold_until_its_output_is_the_output_rate(tmp_path):
+    from triggerkit.Statistics.chains import Chain, FpgaTiming
+    write_stats(tmp_path / "a.h5", folds=("all",), n=400)          # NSB windows of 200 ns: 5 MHz of windows
+    write_stats(tmp_path / "b.h5", folds=("all",), n=400, chain=CHAIN_B)
+    timing = FpgaTiming(clock_ns=4.0, interval_cycles=1000, latency_cycles=1200, source="unit test")        # f_max 250 kHz
+    sp, page, figure = _fpga_report(tmp_path, [Chain(CHAIN, label="plain"), Chain(CHAIN_B, label="timed", fpga=timing)], fpga_output_rate_hz=100e3)
+    assert "under the FPGA Limits" in page and "FPGA timing of the chains" in page and "unit test" in page
+    text = figure.read_text()
+    assert "timed; in 250.0 kHz" in text and "plain" not in text          # only the chain with a timing
+    # 250 kHz of windows in, 100 kHz out: 40 % of the windows may pass, the threshold of 0.4 / 200 ns = 2 MHz of the statistics
+    result = sp.get_results(CHAIN_B)
+    threshold = sp._resolve_trigger_strategy(result, target_rate_hz=0.4 / 200e-9)["score_threshold"]
+    gammas = sp._collect_metric_values(result, "score", kind="gamma")
+    assert f"{100.0 * np.mean(gammas > threshold):.1f} %" in page
+
+
+def test_a_design_faster_than_the_windows_sees_every_window(tmp_path):
+    from triggerkit.Statistics.chains import Chain, FpgaTiming
+    write_stats(tmp_path / "a.h5", folds=("all",), n=400)
+    sp, page, figure = _fpga_report(tmp_path, [Chain(CHAIN, label="stream", fpga=FpgaTiming(clock_ns=4.0, interval_cycles=1))], fpga_output_rate_hz=100e3)
+    assert "stream; in 5.0 MHz" in figure.read_text()                    # 250 MHz possible, 5 MHz of windows: the threshold of 100 kHz of the statistics
+    result = sp.get_results(CHAIN)
+    threshold = sp._resolve_trigger_strategy(result, target_rate_hz=100e3)["score_threshold"]
+    gammas = sp._collect_metric_values(result, "score", kind="gamma")
+    assert f"{100.0 * np.mean(gammas > threshold):.1f} %" in page
+
+
+def test_a_share_below_one_window_of_the_sample_is_said(tmp_path):
+    from triggerkit.Statistics.chains import Chain, FpgaTiming
+    write_stats(tmp_path / "a.h5", folds=("all",), n=400)
+    _sp, page, _figure = _fpga_report(tmp_path, [Chain(CHAIN, label="slow", fpga=FpgaTiming(clock_ns=4.0, interval_cycles=1000))], fpga_output_rate_hz=1.0)
+    assert "below one NSB window of the sample" in page
+
+
+def test_without_an_output_rate_the_fpga_section_is_skipped_and_said(tmp_path):
+    from triggerkit.Statistics.chains import Chain, FpgaTiming
+    write_stats(tmp_path / "a.h5", folds=("all",), n=400)
+    _sp, page, figure = _fpga_report(tmp_path, [Chain(CHAIN, label="x", fpga=FpgaTiming(clock_ns=4.0, interval_cycles=1000))])
+    assert "give fpga_output_rate_hz" in page and not figure.exists()
+
+
+def test_a_report_without_any_timing_has_no_fpga_section(tmp_path):
+    write_stats(tmp_path / "a.h5", folds=("all",), n=400)
+    out = tmp_path / "report"
+    plotter(tmp_path).generateReport(configs=[CHAIN], output_dir=str(out), target_rate_hz=1e5, effective_area_expected_N=400, generate_pdf=False, save_svg=False)
+    assert "FPGA" not in (out / "report.html").read_text()
+
+
+def test_labels_come_from_the_chains_or_from_legend_overrides_not_both(tmp_path):
+    from triggerkit.Statistics.chains import Chain
+    write_stats(tmp_path / "a.h5", folds=("all",), n=400)
+    with pytest.raises(ValueError, match="not both"):
+        plotter(tmp_path).generateReport(configs=[Chain(CHAIN, label="x")], legend_overrides=["y"], output_dir=str(tmp_path / "r"), generate_pdf=False, save_svg=False)

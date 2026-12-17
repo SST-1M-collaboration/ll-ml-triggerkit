@@ -86,7 +86,7 @@ The statistics are explained in :doc:`statistics` and, step by step, in :doc:`st
    * - ``stats_hexcnn_mask.py``
      - The statistics of a model saved by ``train_hexcnn_mask.py``: the event score is the max of the three board logits.
    * - ``stats_report.py``
-     - The report (``report.md`` and the figures) from the statistics files of several chains: ``python examples/stats_report.py STAT_FOLDER [STAT_FOLDER ...]``.
+     - The report (``report.html``, interactive, and the figures) from the statistics files of several chains: ``python examples/stats_report.py STAT_FOLDER [STAT_FOLDER ...]``.
        It reads the statistics files only, no simulation and no TensorFlow model.
    * - ``stats_cv_report.py``
      - How the AUC and the NSB rate move from fold to fold in the statistics files (a model that learned an orientation, pixels or a pulse time shows there).

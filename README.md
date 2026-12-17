@@ -291,8 +291,8 @@ optional random shift). The NSB rows are the pedestal events themselves. The add
 triggerkit-night-report /data/sst1m_2026_11_14 --aux /data/aux_2026_11_14 --output night_report --jobs 6      # or: python -m triggerkit.realdata.report ...
 ```
 
-Takes the `*.fits.fz` files of an acquisition where patch7 and the TDSCAN were on together and writes `report.pdf` and its figures: trigger rates, NSB, noise and physics fits, ROC curves,
-patch7 against TDSCAN. The thresholds and the period are found in the slow control and the FPGA decisions. The files are read and the NSB is estimated with sst1mpipe; no TensorFlow. More in `docs/night_report.rst`.
+Takes the `*.fits.fz` files of an acquisition where patch7 and the TDSCAN were on together and writes `report.html` (interactive figures), `report.pdf` and every figure alone
+(`figures/<name>.html` and `.svg`): trigger rates, NSB, noise and physics fits, ROC curves, patch7 against TDSCAN. The thresholds and the period are found in the slow control and the FPGA decisions. The files are read and the NSB is estimated with sst1mpipe; no TensorFlow. More in `docs/night_report.rst`.
 
 ## Layout
 

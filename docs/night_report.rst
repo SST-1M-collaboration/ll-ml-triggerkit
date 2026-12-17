@@ -1,13 +1,17 @@
 Report of a real acquisition: ``triggerkit-night-report``
 =========================================================
 
-Takes the ``*.fits.fz`` files of an acquisition where patch7 and the TDSCAN were on together and writes ``report.pdf``: trigger rates, NSB, noise and physics fits, ROC curves, patch7 against TDSCAN.
+Takes the ``*.fits.fz`` files of an acquisition where patch7 and the TDSCAN were on together and writes ``report.html``, one page of interactive figures: trigger rates, NSB, noise and physics fits, ROC curves, patch7 against TDSCAN.
 Nothing has to be said about the thresholds or the period: they are found in the slow control and the FPGA decisions.
 
 .. code-block:: bash
 
    PYTHONPATH=/path/to/ll-ml-triggerkit/src python -m triggerkit.realdata.report \
        /data/sst1m_2026_11_14 --aux /data/aux_2026_11_14 --output night_report --jobs 6
+
+In a figure, a click on a legend entry hides or shows its curve, a double click keeps only that curve, the wheel or a drag zooms and a double click on the axes resets the view. The same page is printed to
+``report.pdf`` and every figure is also written alone, as a page (``figures/<name>.html``, for an ``<iframe>`` in a slide) and as an image (``figures/<name>.svg``). The PDF and the SVG are drawn by a headless
+Chromium found on the machine (:mod:`triggerkit.Statistics.html_report`); without one the HTML report is written all the same. A Chromium installed as a snap only reads and writes under the home folder.
 
 (``triggerkit-night-report`` with the package installed.) The files are read with sst1mpipe (:mod:`triggerkit.realdata.source`, swapped modules moved back) and the NSB is sst1mpipe's model (``nsb_tools``). It does not import TensorFlow.
 
@@ -16,8 +20,8 @@ Inputs
 
 * ``inputs``: files and/or folders of ``SST1M<n>_<date>_<run>.fits.fz``, one camera and one day.
 * ``--aux``: the folder with ``DigicamSlowControl<n>_<date>_*.fits`` (the thresholds set on the camera) and ``DIGICAM<n>_<date>_*.fits`` (the counter of triggers, for the DAQ factor). Without the first the thresholds are
-  guessed from the lowest score the FPGA fired on, without the second the rates are the recorded ones; the first page of the report says which.
-* ``--output``: ``report.pdf``, ``figures/*.png`` and ``cache/``: one small ``.npz`` per raw file. The reading is the only slow step (about 3 ms per event, parallel over files); a second run reuses the cache.
+  guessed from the lowest score the FPGA fired on, without the second the rates are the recorded ones; the summary of the report says which.
+* ``--output``: ``report.html``, ``report.pdf``, ``figures/`` (one ``.html`` and one ``.svg`` per figure) and ``cache/``: one small ``.npz`` per raw file. The reading is the only slow step (about 3 ms per event, parallel over files); a second run reuses the cache.
 
 What it does
 ------------
@@ -31,7 +35,8 @@ What it does
 4. **Fits** (:mod:`triggerkit.realdata.rates`): the pedestal events are random windows of 168 ns, so the fraction *f* of windows above a threshold gives a rate ``-ln(1-f)/168 ns`` of noise and physics together. The tail is fitted as
    noise (``u exp(-(a d + b d²))``) plus physics (a Lomax law, fitted on the triggered events, an exponential when its exponent is large), by unbinned maximum likelihood, with 100 joint bootstraps. One model covers high NSB
    (noise only above the camera thresholds) and low NSB (a plateau of showers).
-5. **Figures** (:mod:`triggerkit.realdata.figures`), 17 pages (21 with the Hillas figures, see below):
+5. **Figures** (:mod:`triggerkit.realdata.figures`, Plotly). What was one page of several panels is one part of the report with one figure per panel (about 80 figures, about 95 with the Hillas ones, see below);
+   the names below are the beginning of their file names:
 
    * rates and NSB over time; pedestal windows with the noise fit, physics fit and ROC (absolute, normalised, normalised linear); ``noise_physics_fit``: the pedestal tail as noise + physics together; ROC with TP = total rate - FP;
    * patch7 against TDSCAN (``patch7_vs_tdscan`` and ``_2``, also at equal trigger rate); ``scores_matrix`` (the two scores of every event, in score and in rate units);
@@ -45,7 +50,7 @@ Hillas parameters (optional)
 ----------------------------
 
 ``r0_dl1`` of sst1mpipe is not run by the report. Run it beforehand on each raw file, once per cleaner, and put the DL1 files in ``OUT/hillas/<cleaner>/<file>_dl1.h5``, with the cleaners ``d2d35`` (2D-DBSCAN, 35 pe, 38 mm) and
-``d21d33`` ((2+1)D-DBSCAN, 33 pe, 43 mm, 50 ns), both run on the image minus the mean pedestal charge. The report then adds the Hillas figures; without them the first page says so. A Hillas result is *usable* if the cleaning keeps at least
+``d21d33`` ((2+1)D-DBSCAN, 33 pe, 43 mm, 50 ns), both run on the image minus the mean pedestal charge. The report then adds the Hillas figures; without them the summary says so. A Hillas result is *usable* if the cleaning keeps at least
 5 pixels, intensity, length and width are finite and the intensity is above 0 (:mod:`triggerkit.realdata.hillas`). The session scripts of the 14/11 analysis do the run (``run_hillas_night.sh``: about 165 s and 630 MB per file and cleaner,
 one thread per process, 7 at a time); the DBSCAN cleaners used live in the session copy of ``r0_dl1`` and not in triggerkit.
 
