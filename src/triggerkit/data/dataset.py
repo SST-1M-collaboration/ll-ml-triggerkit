@@ -560,13 +560,9 @@ class TriggerDataset:
                         raise ValueError(f"{path!r}: the true_signal table has no {true_signal} column (it was converted before the layout 'true_signal_r0 / true_signal_r0_alpha'): convert it "
                                          "again with `triggerkit-convert --true-signal`")
 
-    def _dataset(self, gamma_files, *, training, extra_files=None):
-        """Raw ``tf.data`` of ``(features, label)`` for a gamma-file subset.
-
-        ``features`` is the dict emitted by ``SimTelTFDataset`` (waveform,
-        pedestal, event_id, tel_id, and the scalar event features). Packing to
-        model inputs happens downstream.
-        """
+    def _reader(self, gamma_files, *, training, extra_files=None):
+        """``(reader, static)``: the ``SimTelTFDataset`` of a gamma-file subset, its files checked, and whether the window is cut by the reader (``static``: it does not
+        depend on the event). What the ``tf.data`` path (:meth:`_dataset`) and the numpy one (:mod:`triggerkit.data.keras_dataset`) both read from."""
         real_noise = self._real_noise()
         if real_noise is not None:
             self._check_real_noise(real_noise)
@@ -591,6 +587,17 @@ class TriggerDataset:
             config=config,
             extra_files={PARTICLES[p]: files for p, files in (extra_files or {}).items() if files},
         )
+        return reader, static
+
+    def _dataset(self, gamma_files, *, training, extra_files=None):
+        """Raw ``tf.data`` of ``(features, label)`` for a gamma-file subset.
+
+        ``features`` is the dict emitted by ``SimTelTFDataset`` (waveform,
+        pedestal, event_id, tel_id, and the scalar event features). Packing to
+        model inputs happens downstream.
+        """
+        reader, static = self._reader(gamma_files, training=training, extra_files=extra_files)
+        nsb_files = reader.nsb_files
         ds = reader.dataset()
         # read from RAM, the number of events is known, so the number of full batches too: _full_batches tells it to tf.data, whose filter would otherwise
         # make it unknown (Keras then warns "Your input ran out of data" at the end of every epoch). Not with a gate or a trigger alignment: they drop events.

@@ -139,8 +139,10 @@ def test_what_is_not_covered_is_refused(tmp_path):
     simulation = Simulation(gamma=gamma, nsb=NsbSet(nsb))
     with pytest.raises(NotImplementedError, match="load_ram"):
         train_val_batches(TriggerDataset(simulation, batch_size=8, tel_id_only=1, percent_validation=0.25, load_ram=False))
-    with pytest.raises(NotImplementedError, match="gamma_rotations"):
-        train_val_batches(TriggerDataset(simulation, batch_size=8, tel_id_only=1, percent_validation=0.25, load_ram=True, gamma_rotations=(0, 120)))
+    gated = TriggerDataset(simulation, batch_size=8, tel_id_only=1, percent_validation=0.25, load_ram=True)
+    gated.gated_by = [object()]                                        # a gate drops events: the batches of an epoch are not known in advance
+    with pytest.raises(NotImplementedError, match="gated_by"):
+        train_val_batches(gated)
     with pytest.raises(ValueError, match="one batch"):
         NumpyBatches(*_arrays(n=4), 8)
 
