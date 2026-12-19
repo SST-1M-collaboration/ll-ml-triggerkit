@@ -165,9 +165,17 @@ def _crop(wf, starts, length):
     n, n_pix, n_t = wf.shape
     if length == n_t and not np.any(starts):
         return wf
-    idx = starts[:, None] + np.arange(length)[None, :]
-    idx = np.broadcast_to(idx[:, None, :], (n, n_pix, length))
-    return np.take_along_axis(wf, idx, axis=2)
+    starts = np.asarray(starts)
+    first = int(starts[0]) if n else 0
+    if n and np.all(starts == first) and 0 <= first and first + length <= n_t:
+        # one window for every event (a fixed window, the usual case): a slice, copied (the result was always a new array)
+        return wf[:, :, first:first + length].copy()
+    # a window per event: one row of samples per event, gathered for every pixel at once. The index used to be broadcast to the size of the waveforms
+    # (n, n_pix, length) for take_along_axis, which took most of the time of the statistics; the result is the same.
+    idx = starts[:, None] + np.arange(length)[None, :]                     # (n, length); out of range: IndexError, as before
+    if n and (idx.min() < 0 or idx.max() >= n_t):
+        raise IndexError(f"a window leaves the {n_t} samples of the datacube (starts {int(starts.min())}..{int(starts.max())}, length {length})")
+    return wf[np.arange(n)[:, None, None], np.arange(n_pix)[None, :, None], idx[:, None, :]]
 
 
 

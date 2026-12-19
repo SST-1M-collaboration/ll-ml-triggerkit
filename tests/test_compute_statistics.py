@@ -104,7 +104,7 @@ class Recorder:
         return getattr(self.model, name)
 
     def __call__(self, inputs, training=False):
-        self.calls.append(inputs.numpy())
+        self.calls.append(np.asarray(inputs))          # numpy batches since the statistics read without tf.data
         return self.model(inputs, training=training)
 
 

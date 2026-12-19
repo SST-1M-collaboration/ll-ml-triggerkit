@@ -12,6 +12,7 @@ from ctapipe.visualization import CameraDisplay
 from ctapipe.instrument import CameraGeometry
 
 import tensorflow as tf
+from keras import ops as keras_ops
 
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
@@ -30,7 +31,7 @@ from triggerkit.Stages.OrMerge import OrMerge
 from triggerkit.Stages.FADC import FADC, FADCList
 from triggerkit.FileIO.paths import normalize_files
 from triggerkit.Helper.history import load_history, load_legacy_npy_history, save_history
-from triggerkit.FileIO.FileOpenerCTAO import FileOpenerCTAO, AsyncFileOpenerProcess, SimTelTFDataset, SimTelTFDatasetConfig, iterate_batches
+from triggerkit.FileIO.FileOpenerCTAO import FileOpenerCTAO, AsyncFileOpenerProcess, SimTelTFDataset, SimTelTFDatasetConfig, iterate_batches, prefetch_batches
 
 from triggerkit.Loss.RateConstrainedBCE import RateConstrainedBCE
 
@@ -224,7 +225,9 @@ class TriggerChain:
   def _reshape_waveform(self, wf):
     """(-1, num_pixels, num_samples) view of a raw waveform batch read from the files."""
     self._require_full_datacube()
-    return tf.reshape(wf, (-1, self.num_pixels, self.num_samples))
+    if isinstance(wf, np.ndarray):
+        return wf.reshape(-1, self.num_pixels, self.num_samples)
+    return keras_ops.reshape(wf, (-1, self.num_pixels, self.num_samples))
 
   def model_inputs(self):
     """Keras inputs of a model built on this chain, as ``Model(inputs=...)`` wants them.
@@ -1377,59 +1380,53 @@ class TriggerChain:
         n_samples = wf.shape[-1]
         if n_samples is not None:
             shift = max(-n_samples, min(n_samples, shift))
-        # Tile has no uint16 kernel on this TF build (raises UnimplementedError
-        # at run time, not at trace time) -- do the tile/concat in int32.
-        dtype = wf.dtype
-        wf32 = tf.cast(wf, tf.int32)
+        # numpy: the batch is a numpy array (the statistics read their batches without tf.data)
         if shift > 0:
-            pad = tf.tile(wf32[:, :, 0:1], [1, 1, shift])
-            out = tf.concat([pad, wf32[:, :, :-shift]], axis=2)
-        else:
-            s = -shift
-            pad = tf.tile(wf32[:, :, -1:], [1, 1, s])
-            out = tf.concat([wf32[:, :, s:], pad], axis=2)
-        return tf.cast(out, dtype)
+            return np.concatenate([np.repeat(wf[:, :, 0:1], shift, axis=2), wf[:, :, :-shift]], axis=2)
+        s = -shift
+        return np.concatenate([wf[:, :, s:], np.repeat(wf[:, :, -1:], s, axis=2)], axis=2)
 
     def base_pack(features, label):
         """Decode ONE raw batch (dtype casts/reshapes, scalar extras) -- shared by every fold that reads the same source files.
         Fold-specific reindex/time-shift is applied afterwards, per fold, by apply_fold_transform, which lets several folds share
         a single read+decode pass over the same data."""
-        wf  = tf.cast(features["waveform"], tf.uint16)
-        ped = tf.cast(features["pedestal"], tf.int32)
+        wf  = np.asarray(features["waveform"], dtype=np.uint16)
+        ped = np.asarray(features["pedestal"], dtype=np.int32)
 
         # with a window the chain takes fewer samples than the files hold: the whole datacube is read here, the window is cut later
-        wf  = (tf.reshape(wf, (-1, self.num_pixels, self.file_num_samples)) if window is not None else self._reshape_waveform(wf))
-        ped = tf.reshape(ped, (-1, self.num_pixels))
+        wf  = (wf.reshape(-1, self.num_pixels, self.file_num_samples) if window is not None else self._reshape_waveform(wf))
+        ped = ped.reshape(-1, self.num_pixels)
 
-        y   = tf.reshape(tf.cast(label, tf.int32), (-1,))
+        y   = np.asarray(label, dtype=np.int32).reshape(-1)
 
         extra = {
-            "event_id":   tf.reshape(tf.cast(features["event_id"], tf.int64), (-1,)),
-            "tel_id":     tf.reshape(tf.cast(features["tel_id"], tf.int32), (-1,)),
-            "file_index": tf.reshape(tf.cast(features["file_index"], tf.int32), (-1,)),
-            "n_pe":       tf.reshape(tf.cast(features["n_pe"], tf.float32), (-1,)),
+            "event_id":   np.asarray(features["event_id"], dtype=np.int64).reshape(-1),
+            "tel_id":     np.asarray(features["tel_id"], dtype=np.int32).reshape(-1),
+            "file_index": np.asarray(features["file_index"], dtype=np.int32).reshape(-1),
+            "n_pe":       np.asarray(features["n_pe"], dtype=np.float32).reshape(-1),
         }
         for key in STATS_EVENT_FLOAT_KEYS:
-            extra[key] = tf.reshape(tf.cast(features[key], tf.float32), (-1,))
+            extra[key] = np.asarray(features[key], dtype=np.float32).reshape(-1)
         return wf, ped, y, extra
 
     def apply_fold_transform(wf, ped, y, reindex, si, ni, sts, nts):
-        """One fold's own reindex + edge-hold time-shift, applied to a batch already decoded by base_pack.
+        """One fold's own reindex + edge-hold time-shift, applied to a batch already decoded by base_pack (numpy arrays).
 
         The shower transform (``si``, ``sts``) is applied to every shower row (gamma, proton, muon: label != 0), the NSB one
         (``ni``, ``nts``) to the NSB rows. The pedestal is reindexed with the waveform (the baseline rotates with the camera).
         """
-        is_shower = tf.not_equal(y, 0)
+        is_shower = y != 0
         if reindex:
-            sel = tf.where(is_shower[:, None], si[None, :], ni[None, :])  # (B, P)
-            wf  = tf.gather(wf, sel, batch_dims=1)
-            ped = tf.gather(ped, sel, batch_dims=1)
+            sel = np.where(is_shower[:, None], si[None, :], ni[None, :])  # (B, P)
+            rows = np.arange(len(y))[:, None]
+            wf  = wf[rows, sel]                                          # (B, P, S): out[b, p] = in[b, sel[b, p]]
+            ped = ped[rows, sel]
 
         # Per-class temporal shift (waveform only -- the pedestal has no time axis), see edge_hold_shift.
         if sts or nts:
             wf_s = edge_hold_shift(wf, sts)
             wf_n = edge_hold_shift(wf, nts)
-            wf = tf.where(is_shower[:, None, None], wf_s, wf_n)
+            wf = np.where(is_shower[:, None, None], wf_s, wf_n)
 
         return wf, ped
 
@@ -1478,10 +1475,10 @@ class TriggerChain:
             score_tensor = getattr(threshold_layer, "last_score", None)
             if score_tensor is not None:
                 score_tensor = self._collapse_scores_to_event_scores(score_tensor)
-                pre_threshold_score_np = score_tensor.numpy().astype(np.float32)
+                pre_threshold_score_np = np.asarray(keras_ops.convert_to_numpy(score_tensor)).astype(np.float32)
                 if tau is not None:
                     if hasattr(threshold_layer, "hard_decision"):
-                        trigger_ref_np = threshold_layer.hard_decision(pre_threshold_score_np).numpy().astype(np.uint8)
+                        trigger_ref_np = np.asarray(keras_ops.convert_to_numpy(threshold_layer.hard_decision(pre_threshold_score_np))).astype(np.uint8)
                     else:
                         trigger_ref_np = (pre_threshold_score_np > float(tau)).astype(np.uint8)
         if trigger_ref_np is None:
@@ -1629,8 +1626,8 @@ class TriggerChain:
                 fold_idx = writer.begin_fold(f.name, f.config, condition=f.condition, budget=f_events)
                 accum[f.name] = new_accum(f_events)
                 reindex = bool((f.shower_index != np.arange(self.num_pixels)).any() or (f.nsb_index != np.arange(self.num_pixels)).any())
-                si = tf.constant(f.shower_index, dtype=tf.int32) if reindex else None
-                ni = tf.constant(f.nsb_index, dtype=tf.int32) if reindex else None
+                si = np.asarray(f.shower_index, dtype=np.int64) if reindex else None
+                ni = np.asarray(f.nsb_index, dtype=np.int64) if reindex else None
                 fold_setup.append((f, fold_idx, reindex, si, ni, f.shower_time_shift, f.nsb_time_shift, f_events))
 
             stats_dataset = SimTelTFDataset(
@@ -1645,16 +1642,13 @@ class TriggerChain:
             file_offset = len(all_files)
             all_files.extend(stats_dataset.file_list)
             condition_idx = writer.condition_index(condition) if condition is not None else NO_CONDITION
-            ds = (stats_dataset.dataset()
-                  .map(base_pack, num_parallel_calls=tf.data.AUTOTUNE)
-                  .prefetch(tf.data.AUTOTUNE))
-
+            # numpy batches read from a background thread (no tf.data): the files are read while the chain scores the previous batch
             group_events = 0
-            for i_batch, (wf0, ped0, y, extra) in enumerate(iterate_batches(ds)):
-                y_np = y.numpy().astype(np.uint8)
+            for i_batch, (features, label) in enumerate(prefetch_batches(stats_dataset.numpy_batches())):
+                wf0, ped0, y, extra_np = base_pack(features, label)
+                y_np = y.astype(np.uint8)
                 group_events += len(y_np)
                 total_events += len(y_np)
-                extra_np = {key: extra[key].numpy() for key in ("event_id", "tel_id", "file_index", "n_pe", *STATS_EVENT_FLOAT_KEYS)}
 
                 # 1. which events does each fold keep? Exact per-event truncation, not per-batch: a budget can be crossed mid-batch, so
                 # keep only the events up to the position where the running total reaches it (otherwise a fold overshoots its budget
@@ -1709,7 +1703,7 @@ class TriggerChain:
                         # the window is cut (or the events are aligned on the upstream trigger) AFTER the fold's own transform, like the
                         # camera would present them; what does not pass the upstream trigger is counted but never reaches the chain
                         rows = np.flatnonzero(keep)
-                        wf_np, ped_np, y_rows = wf.numpy()[rows], ped.numpy()[rows], y_np[rows]
+                        wf_np, ped_np, y_rows = wf[rows], ped[rows], y_np[rows]
                         passed = np.zeros(len(rows), dtype=bool)
                         t_trig = np.full(len(rows), -1, dtype=np.int64)
                         start = np.full(len(rows), -1, dtype=np.int64)
@@ -1724,8 +1718,7 @@ class TriggerChain:
                         trigger_keep = np.zeros(len(rows), dtype=np.uint8)
                         if passed.any():
                             pos = np.concatenate(order)
-                            sc, trg = run_model(tf.convert_to_tensor(np.concatenate(aligned_wf)),
-                                                tf.convert_to_tensor(np.concatenate(aligned_ped)))
+                            sc, trg = run_model(np.concatenate(aligned_wf), np.concatenate(aligned_ped))
                             trigger_keep[pos] = trg
                             if sc is None:
                                 score_keep = None
@@ -1909,18 +1902,14 @@ class TriggerChain:
 
   @staticmethod
   def _collapse_scores_to_event_scores(score):
-    score = tf.cast(score, tf.float32)
-    rank = score.shape.rank
-
-    if rank is None:
-        score = tf.reshape(score, (tf.shape(score)[0], -1))
-        return tf.reduce_max(score, axis=1)
+    score = keras_ops.cast(score, "float32")
+    rank = len(score.shape)
 
     if rank == 1:
-        return tf.reshape(score, (-1,))
+        return keras_ops.reshape(score, (-1,))
 
     axes = tuple(range(1, rank))
-    return tf.reshape(tf.reduce_max(score, axis=axes), (-1,))
+    return keras_ops.reshape(keras_ops.max(score, axis=axes), (-1,))
 
   def _pick_tau_from_empirical_scores(self, scores, desired_fraction, comparison="gt"):
     # Shared with StatPlotter (single implementation): see

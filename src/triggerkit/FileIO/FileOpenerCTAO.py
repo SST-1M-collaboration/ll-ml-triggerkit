@@ -46,6 +46,53 @@ def iterate_batches(dataset):
         yield item
 
 
+def prefetch_batches(batches, size=8):
+    """Iterate ``batches`` (an iterator) from a background thread, ``size`` batches ahead: the files are read while the caller works on the previous batch (what
+    ``tf.data``'s ``prefetch`` did). An error of the reader is raised in the caller, at the batch where it happened. Leaving the loop early closes the reader."""
+    import queue
+    import threading
+
+    done, stop, ready = object(), threading.Event(), queue.Queue(maxsize=max(int(size), 1))
+
+    def put(item):
+        while not stop.is_set():
+            try:
+                ready.put(item, timeout=0.2)
+                return True
+            except queue.Full:
+                continue
+        return False
+
+    def produce():
+        try:
+            for item in batches:
+                if not put((item, None)):
+                    return
+            put((done, None))
+        except BaseException as exc:                     # handed to the caller, raised there
+            put((done, exc))
+        finally:
+            close = getattr(batches, "close", None)
+            if close is not None:
+                try:
+                    close()
+                except Exception:
+                    pass
+
+    thread = threading.Thread(target=produce, name="triggerkit-prefetch", daemon=True)
+    thread.start()
+    try:
+        while True:
+            item, error = ready.get()
+            if error is not None:
+                raise error
+            if item is done:
+                return
+            yield item
+    finally:
+        stop.set()
+
+
 @dataclass
 class SimTelTFDatasetConfig:
     batch_size: int = 32
@@ -278,6 +325,43 @@ class SimTelTFDataset:
             ds = self._maybe_apply_nsb_roll(ds)
             return ds.prefetch(tf.data.AUTOTUNE)
 
+        infinite_generator = self._stream_factory(file_label_pairs, rng)
+
+        ds = tf.data.Dataset.from_generator(
+            infinite_generator,
+            output_signature=self._output_signature()
+        )
+
+        if self.cfg.ignore_errors:
+            # WARNING:tensorflow:From FileOpenerCTAO.py:704: ignore_errors (from tensorflow.python.data.experimental.ops.error_ops) is deprecated and will be removed in a future version.
+            # ds = ds.apply(tf.data.experimental.ignore_errors())
+            ds = ds.ignore_errors()
+
+        if self.cfg.shuffle_samples:
+            ds = ds.shuffle(
+                self.cfg.sample_shuffle_buffer,
+                seed=self.cfg.seed,
+                reshuffle_each_iteration=True
+            )
+
+        ds = ds.padded_batch(
+            self.cfg.batch_size,
+            padded_shapes=self._padded_shapes(),
+            padding_values=self._padding_values(),
+            drop_remainder=False
+        )
+        ds = self._true_signal_to_float32(ds)
+        ds = self._maybe_apply_nsb_roll(ds)
+
+        return ds.prefetch(tf.data.AUTOTUNE)
+
+    def _stream_factory(self, file_label_pairs=None, rng=None):
+        """The generator FUNCTION of the streamed events ``(features, label)``, numpy, one event at a time: the files in their order (or interleaved), the caps, the
+        passes (``repeat``). What ``tf.data`` wraps in :meth:`dataset` and what :meth:`numpy_batches` batches itself. Each call of the returned function is one
+        iteration over the dataset, with quotas of its own; the file-order draws go on from one iteration to the next (``rng``) unless ``reseed_each_pass``."""
+        file_label_pairs = self._file_label_pairs() if file_label_pairs is None else file_label_pairs
+        rng = np.random.default_rng(self.cfg.seed) if rng is None else rng
+
         def one_pass(pairs, pass_rng, quota):
             if self.cfg.interleave_files and self.cfg.interleave_labels:
                 yield from self._label_interleaved_files(pairs, pass_rng, quota)
@@ -319,33 +403,103 @@ class SimTelTFDataset:
                                   "events): the stream ends here instead of starting again forever", RuntimeWarning, stacklevel=2)
                     break
 
-        ds = tf.data.Dataset.from_generator(
-            infinite_generator,
-            output_signature=self._output_signature()
-        )
+        return infinite_generator
 
-        if self.cfg.ignore_errors:
-            # WARNING:tensorflow:From FileOpenerCTAO.py:704: ignore_errors (from tensorflow.python.data.experimental.ops.error_ops) is deprecated and will be removed in a future version.
-            # ds = ds.apply(tf.data.experimental.ignore_errors())
-            ds = ds.ignore_errors()
+    def numpy_batches(self):
+        """Iterate the dataset as numpy batches ``(features, labels)``, without ``tf.data``: the same events in the same order as :meth:`dataset` (same files, caps,
+        interleave and passes), in batches of ``batch_size`` (the last one can be short). For the statistics, and for a loader that is not TensorFlow's.
 
-        if self.cfg.shuffle_samples:
-            ds = ds.shuffle(
-                self.cfg.sample_shuffle_buffer,
-                seed=self.cfg.seed,
-                reshuffle_each_iteration=True
-            )
+        Every feature has the type :meth:`dataset` gives it. Events of different shapes in a batch are padded to the largest, as ``padded_batch`` does.
+        ``shuffle_samples`` shuffles in a buffer of ``sample_shuffle_buffer`` events and ``nsb_roll_augment`` rolls the NSB rows: the draws are numpy's, not
+        TensorFlow's (the same statistics, not the same numbers). With ``ignore_errors`` a reader that fails ends the stream with a warning (``tf.data`` ended
+        it without a word); without it the error is raised as it is.
+        """
+        self._reset_quotas()
+        stream = self._stream_factory()
+        dtypes, padding = self._numpy_dtypes(), self._numpy_padding()
+        batch_size = int(self.cfg.batch_size)
 
-        ds = ds.padded_batch(
-            self.cfg.batch_size,
-            padded_shapes=self._padded_shapes(),
-            padding_values=self._padding_values(),
-            drop_remainder=False
-        )
-        ds = self._true_signal_to_float32(ds)
-        ds = self._maybe_apply_nsb_roll(ds)
+        def events():
+            generator = stream()
+            try:
+                yield from generator
+            except Exception as exc:
+                if not self.cfg.ignore_errors:
+                    raise
+                warnings.warn(f"ignore_errors=True: the stream ends on {type(exc).__name__}: {exc}", RuntimeWarning, stacklevel=2)
+            finally:
+                generator.close()
 
-        return ds.prefetch(tf.data.AUTOTUNE)
+        def shuffled(items):
+            if not self.cfg.shuffle_samples:
+                yield from items
+                return
+            draw, buffer = np.random.default_rng(self.cfg.seed), []
+            for item in items:
+                if len(buffer) < int(self.cfg.sample_shuffle_buffer):
+                    buffer.append(item)
+                    continue
+                k = int(draw.integers(len(buffer)))
+                out, buffer[k] = buffer[k], item
+                yield out
+            draw.shuffle(buffer)
+            yield from buffer
+
+        def stack(values, key):
+            arrays = [np.asarray(v, dtype=dtypes[key]) for v in values]
+            shapes = {a.shape for a in arrays}
+            if len(shapes) == 1:
+                return np.stack(arrays)
+            largest = tuple(max(shape[d] for shape in shapes) for d in range(arrays[0].ndim))
+            out = np.full((len(arrays),) + largest, padding[key], dtype=dtypes[key])
+            for row, a in enumerate(arrays):
+                out[(row,) + tuple(slice(0, n) for n in a.shape)] = a
+            return out
+
+        def batch(rows, index):
+            features = {key: stack([f[key] for f, _ in rows], key) for key in dtypes if key != "label"}
+            labels = np.asarray([label for _, label in rows], dtype=dtypes["label"])
+            if self.cfg.emit_true_signal:
+                features["true_signal"] = features["true_signal"].astype(np.float32)
+            if self.cfg.nsb_roll_augment:
+                from triggerkit.data.keras_dataset import nsb_roll
+
+                features, labels = nsb_roll(features, labels, np.random.default_rng([int(self.cfg.nsb_roll_seed), index]))
+            return features, labels
+
+        rows, index = [], 0
+        for item in shuffled(events()):
+            rows.append(item)
+            if len(rows) == batch_size:
+                yield batch(rows, index)
+                rows, index = [], index + 1
+        if rows:
+            yield batch(rows, index)
+
+    def _numpy_dtypes(self):
+        """``{feature: numpy dtype}`` (and ``"label"``) of an event: the types of :meth:`_output_signature`."""
+        dtypes = {"waveform": np.uint16, "pedestal": np.int32, "n_pe": np.float32, "event_id": np.int64, "tel_id": np.int32}
+        if self.cfg.emit_file_index:
+            dtypes["file_index"] = np.int32
+        if self.cfg.emit_true_image:
+            dtypes["true_image"] = np.float32
+        if self.cfg.emit_peak_time:
+            dtypes["peak_time"] = np.float32
+        if self.cfg.emit_true_signal:
+            dtypes["true_signal"] = np.float16
+        if self.cfg.crop is not None:
+            dtypes["window_start"] = dtypes["t_trig"] = np.int64
+        if self.cfg.include_event_features:
+            for key in self.cfg.event_feature_keys:
+                dtypes[key] = np.float32
+        dtypes["label"] = np.int32
+        return dtypes
+
+    def _numpy_padding(self):
+        """``{feature: value}`` a shorter event is padded with in a batch: the values of :meth:`_padding_values`."""
+        padding = {key: 0 for key in self._numpy_dtypes()}
+        padding.update({"n_pe": -1.0, "event_id": -1, "tel_id": -1, "file_index": -1, "window_start": -1, "t_trig": -1})
+        return padding
 
     def _true_signal_to_float32(self, ds: tf.data.Dataset) -> tf.data.Dataset:
         """The true signal travels and is shuffled as float16 (what the file stores); the batches the models see are float32."""
