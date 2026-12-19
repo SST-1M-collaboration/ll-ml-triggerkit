@@ -1,4 +1,5 @@
-import tensorflow as tf
+import keras
+from keras import ops
 from ctapipe.instrument import CameraGeometry
 import astropy.units as u
 
@@ -10,8 +11,8 @@ from triggerkit.Helper.Quantize import (
 )
 
 
-@tf.keras.utils.register_keras_serializable(package="Trigger")
-class Shift(tf.keras.layers.Layer):
+@keras.utils.register_keras_serializable(package="Trigger")
+class Shift(keras.layers.Layer):
     """
     Subtract a scalar value from the input tensor.
 
@@ -133,8 +134,8 @@ class Shift(tf.keras.layers.Layer):
         return (self.stage_type(), self.get_params())
 
     def call(self, inputs):
-        x = tf.cast(inputs, tf.float32)
-        shift_value = tf.cast(self.value, tf.float32)
+        x = ops.cast(inputs, "float32")
+        shift_value = ops.convert_to_tensor(self.value, dtype="float32")
 
         if self.quantize_step is None:
             return x - shift_value

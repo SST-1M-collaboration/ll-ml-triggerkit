@@ -1,12 +1,13 @@
 import numpy as np
 from ctapipe.instrument import CameraGeometry
 import astropy.units as u
-import tensorflow as tf
+import keras
+from keras import ops
 
 from triggerkit.camera import sst1m
 
-@tf.keras.utils.register_keras_serializable(package="Trigger")
-class FADC(tf.keras.layers.Layer):
+@keras.utils.register_keras_serializable(package="Trigger")
+class FADC(keras.layers.Layer):
     """
     Inputs:
       - wf:       (B, N, T) or (B, N, T, 1)   waveforms
@@ -28,7 +29,7 @@ class FADC(tf.keras.layers.Layer):
 
         # Only FIRST triplet per patch, as in your numpy code: triplet_channels[0]
         first_triplets = [patch[0] for patch in self.digi_sum_channel_list]  # shape (M, 3)
-        self.triplet_idx = tf.constant(first_triplets, dtype=tf.int32)
+        self.triplet_idx = np.asarray(first_triplets, dtype=np.int32)          # numpy: turned into a tensor of the backend in call (keras.ops only)
     
     def stage_name(self):
         return f"fadc"
@@ -61,40 +62,40 @@ class FADC(tf.keras.layers.Layer):
         wf, baseline = inputs
 
         # wf: (B,N,T) or (B,N,T,1)
-        if wf.shape.rank == 3:
-            wf = wf[..., tf.newaxis]  # (B,N,T,1)
+        if len(wf.shape) == 3:
+            wf = ops.expand_dims(wf, -1)  # (B,N,T,1)
 
         # Cast to int32 for safe integer arithmetic
-        wf_i = tf.cast(wf, tf.int32)  # (B,N,T,1)
+        wf_i = ops.cast(wf, "int32")  # (B,N,T,1)
 
         # baseline: (B,N) or (N,)
-        b = tf.cast(baseline, tf.int32)
-        if b.shape.rank == 1:
+        b = ops.cast(baseline, "int32")
+        if len(b.shape) == 1:
             # (N,) -> (1,N,1,1) broadcast over batch and time
-            b = b[tf.newaxis, :, tf.newaxis, tf.newaxis]
+            b = b[None, :, None, None]
         else:
             # (B,N) -> (B,N,1,1)
-            b = b[:, :, tf.newaxis, tf.newaxis]
+            b = b[:, :, None, None]
 
         # Integer baseline subtract + upper clip only: the FADC gateware
         # clipper is min(x, 4095) on SIGNED values, so pixels below
         # baseline stay negative in the triplet sum; the only clip to 0 is on
         # the triplet sum below.
         wf_sub = wf_i - b
-        wf_sub = tf.minimum(wf_sub, 4095)  # (B,N,T,1)
+        wf_sub = ops.minimum(wf_sub, 4095)  # (B,N,T,1)
 
         # Gather triplet channels for each patch: (B, M, 3, T, 1)
-        gathered = tf.gather(wf_sub, self.triplet_idx, axis=1)
+        gathered = ops.take(wf_sub, ops.convert_to_tensor(self.triplet_idx), axis=1)
 
         # Sum the 3 channels: (B, M, T, 1) -> (B, M, T)
-        triplet_sum = tf.reduce_sum(gathered, axis=2)
-        triplet_sum = tf.squeeze(triplet_sum, axis=-1)
+        triplet_sum = ops.sum(gathered, axis=2)
+        triplet_sum = ops.squeeze(triplet_sum, axis=-1)
 
         # Clip sum to [0, 255]
-        triplet_sum = tf.clip_by_value(triplet_sum, 0, 255)
+        triplet_sum = ops.clip(triplet_sum, 0, 255)
 
         # Keep integer output (close to FPGA behavior). If you want float, cast here.
-        return tf.cast(triplet_sum, tf.int32)
+        return ops.cast(triplet_sum, "int32")
 
     def get_config(self):
         cfg = super().get_config()

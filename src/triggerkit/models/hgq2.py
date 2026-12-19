@@ -11,7 +11,7 @@ Needs ``tensorflow``; the quantized layers themselves (``hgq``, ``keras_hexagdly
 from __future__ import annotations
 
 import keras
-import tensorflow as tf
+from keras import ops
 
 
 @keras.utils.register_keras_serializable(package="triggerkit")
@@ -19,7 +19,11 @@ class FoldCells(keras.layers.Layer):
     """Wiring: ``(B, T, P, C) -> (B * P, T, C)``, every cell becomes its own time series."""
 
     def call(self, x):
-        return tf.reshape(tf.transpose(x, [0, 2, 1, 3]), [-1, x.shape[1], x.shape[3]])
+        return ops.reshape(ops.transpose(x, (0, 2, 1, 3)), (-1, x.shape[1], x.shape[3]))
+
+    def compute_output_shape(self, input_shape):
+        # given: the layer changes the batch size, and PyTorch / JAX would find the output shape by calling it on a dummy batch
+        return (None, input_shape[1], input_shape[3])
 
 
 @keras.utils.register_keras_serializable(package="triggerkit")
@@ -31,7 +35,11 @@ class UnfoldCells(keras.layers.Layer):
         self.cells = int(cells)
 
     def call(self, x):
-        return tf.reshape(x, [-1, self.cells, x.shape[-1]])
+        return ops.reshape(x, (-1, self.cells, x.shape[-1]))
+
+    def compute_output_shape(self, input_shape):
+        # given: a dummy batch (PyTorch / JAX) is not a multiple of the number of cells
+        return (None, self.cells, input_shape[-1])
 
     def get_config(self):
         return {**super().get_config(), "cells": self.cells}

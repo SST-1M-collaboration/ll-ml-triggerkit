@@ -1,8 +1,9 @@
-import tensorflow as tf
+import keras
+from keras import ops
 
 
-@tf.keras.utils.register_keras_serializable(package="Trigger")
-class OrMerge(tf.keras.layers.Layer):
+@keras.utils.register_keras_serializable(package="Trigger")
+class OrMerge(keras.layers.Layer):
     """Logical OR of several parallel trigger branches.
 
     Each branch ends in a ``TrainableThreshold`` whose output is a per-branch
@@ -56,7 +57,7 @@ class OrMerge(tf.keras.layers.Layer):
         # product negative.
         not_fired = None
         for branch in inputs:
-            p = tf.clip_by_value(tf.cast(branch, tf.float32), 0.0, 1.0)
+            p = ops.clip(ops.cast(branch, "float32"), 0.0, 1.0)
             term = 1.0 - p
             not_fired = term if not_fired is None else not_fired * term
         return 1.0 - not_fired

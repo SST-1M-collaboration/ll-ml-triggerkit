@@ -1,5 +1,13 @@
+"""Fixed-point formats (``SQ8.8`` / ``UQ4.0``) and their arithmetic, as the HLS registers do it (wrap or saturate, truncate or round).
+
+Written with ``keras.ops``: the functions run under any Keras backend. The integer registers are 64-bit: JAX only has them with
+``jax.config.update("jax_enable_x64", True)``, set before anything is computed. Without it JAX would silently compute in 32 bits (a wide accumulator
+would wrap at the wrong place), so the functions that go through the integer registers refuse to run (see :func:`_require_64_bits`).
+"""
 import re
-import tensorflow as tf
+
+import keras
+from keras import ops
 
 
 _OVERFLOW_MODE_ALIASES = {
@@ -149,6 +157,20 @@ def parse_quantization_mode(mode):
     return canonical
 
 
+def _require_64_bits():
+    """The integer registers are int64 (and float64 for a value that is not a float): refuse a backend that would give 32 bits without a word."""
+    if keras.backend.backend() == "jax":
+        import jax
+
+        if not jax.config.jax_enable_x64:
+            raise RuntimeError('triggerkit fixed-point arithmetic needs 64-bit integers: under the JAX backend, call '
+                               'jax.config.update("jax_enable_x64", True) before any computation (JAX computes in 32 bits by default, and the registers would wrap at the wrong place)')
+
+
+def _is_float(tensor):
+    return keras.backend.standardize_dtype(tensor.dtype).startswith(("float", "bfloat"))
+
+
 def _fixed_point_limits(word_bits, signed=True):
     if signed:
         min_i = -(2 ** (int(word_bits) - 1))
@@ -161,36 +183,37 @@ def _fixed_point_limits(word_bits, signed=True):
 
 def _fixed_point_normalize_int(w_int, word_bits, signed=True, overflow_mode="AP_WRAP"):
     overflow_mode = parse_overflow_mode(overflow_mode)
-    values = tf.cast(w_int, tf.int64)
+    _require_64_bits()
+    values = ops.cast(w_int, "int64")
 
     if overflow_mode == "AP_SAT":
         min_i, max_i = _fixed_point_limits(word_bits, signed=signed)
-        return tf.clip_by_value(values, min_i, max_i)
+        # the limits as int64 tensors: given as Python integers, PyTorch takes them for int32 and refuses a register wider than 32 bits
+        return ops.clip(values, ops.convert_to_tensor(min_i, dtype="int64"), ops.convert_to_tensor(max_i, dtype="int64"))
 
-    modulus = tf.constant(2 ** int(word_bits), dtype=tf.int64)
-    wrapped = tf.math.floormod(values, modulus)
+    modulus = ops.convert_to_tensor(2 ** int(word_bits), dtype="int64")
+    wrapped = ops.mod(values, modulus)                     # floor modulo: the result has the sign of the modulus (the former floormod)
     if not signed:
         return wrapped
 
-    sign_threshold = tf.constant(2 ** (int(word_bits) - 1), dtype=tf.int64)
-    return tf.where(wrapped >= sign_threshold, wrapped - modulus, wrapped)
+    sign_threshold = ops.convert_to_tensor(2 ** (int(word_bits) - 1), dtype="int64")
+    return ops.where(wrapped >= sign_threshold, wrapped - modulus, wrapped)
 
 
 def _fixed_point_quantize_scaled(values, quantization_mode="AP_TRN"):
     quantization_mode = parse_quantization_mode(quantization_mode)
-    values = tf.convert_to_tensor(values)
-    half = tf.cast(0.5, values.dtype)
+    values = ops.convert_to_tensor(values)
 
     if quantization_mode == "AP_TRN":
-        return tf.math.floor(values)
-    return tf.math.floor(values + half)
+        return ops.floor(values)
+    return ops.floor(values + ops.cast(0.5, values.dtype))
 
 
 def fixed_point_clip_int(
     w_int,
     word_bits=None,
     qspec=None,
-    dtype=tf.int64,
+    dtype="int64",
     signed=True,
     overflow_mode="AP_WRAP",
 ):
@@ -206,7 +229,7 @@ def fixed_point_clip_int(
         word_bits = spec["word_bits"]
         signed = spec["signed"]
     if word_bits is None:
-        return tf.cast(w_int, dtype)
+        return ops.cast(w_int, dtype)
 
     w_int = _fixed_point_normalize_int(
         w_int,
@@ -214,7 +237,7 @@ def fixed_point_clip_int(
         signed=signed,
         overflow_mode=overflow_mode,
     )
-    return tf.cast(w_int, dtype)
+    return ops.cast(w_int, dtype)
 
 
 def fixed_point_to_int(
@@ -222,7 +245,7 @@ def fixed_point_to_int(
     frac_bits=None,
     word_bits=None,
     qspec=None,
-    dtype=tf.int64,
+    dtype="int64",
     signed=True,
     overflow_mode="AP_WRAP",
     quantization_mode="AP_TRN",
@@ -236,12 +259,13 @@ def fixed_point_to_int(
     """
     spec = _resolve_spec(frac_bits=frac_bits, word_bits=word_bits, qspec=qspec, signed=signed)
     if spec is None:
-        return tf.cast(w, dtype)
+        return ops.cast(w, dtype)
 
-    tensor = tf.convert_to_tensor(w)
-    quant_dtype = tensor.dtype if tensor.dtype.is_floating else tf.float64
-    tensor = tf.cast(tensor, quant_dtype)
-    scale = tf.cast(2 ** int(spec["frac_bits"]), quant_dtype)
+    _require_64_bits()
+    tensor = ops.convert_to_tensor(w)
+    quant_dtype = keras.backend.standardize_dtype(tensor.dtype) if _is_float(tensor) else "float64"
+    tensor = ops.cast(tensor, quant_dtype)
+    scale = ops.cast(2 ** int(spec["frac_bits"]), quant_dtype)
 
     w_int = _fixed_point_quantize_scaled(
         tensor * scale,
@@ -253,7 +277,7 @@ def fixed_point_to_int(
         signed=spec["signed"],
         overflow_mode=overflow_mode,
     )
-    return tf.cast(w_int, dtype)
+    return ops.cast(w_int, dtype)
 
 
 def fixed_point_from_int(
@@ -261,7 +285,7 @@ def fixed_point_from_int(
     frac_bits=None,
     word_bits=None,
     qspec=None,
-    dtype=tf.float32,
+    dtype="float32",
     signed=True,
     overflow_mode="AP_WRAP",
 ):
@@ -270,17 +294,17 @@ def fixed_point_from_int(
     """
     spec = _resolve_spec(frac_bits=frac_bits, word_bits=word_bits, qspec=qspec, signed=signed)
     if spec is None:
-        return tf.cast(w_int, dtype)
+        return ops.cast(w_int, dtype)
 
     w_int = fixed_point_clip_int(
         w_int,
         word_bits=spec["word_bits"],
         signed=spec["signed"],
-        dtype=tf.int64,
+        dtype="int64",
         overflow_mode=overflow_mode,
     )
-    scale = tf.cast(2 ** int(spec["frac_bits"]), dtype)
-    return tf.cast(w_int, dtype) / scale
+    scale = ops.cast(2 ** int(spec["frac_bits"]), dtype)
+    return ops.cast(w_int, dtype) / scale
 
 
 def fixed_point_rescale_int(
@@ -294,7 +318,7 @@ def fixed_point_rescale_int(
     dst_word_bits=None,
     src_signed=True,
     dst_signed=True,
-    dtype=tf.int64,
+    dtype="int64",
     shift=0,
     overflow_mode="AP_WRAP",
 ):
@@ -321,7 +345,7 @@ def fixed_point_rescale_int(
     )
 
     if dst_spec is None:
-        return tf.cast(w_int, dtype)
+        return ops.cast(w_int, dtype)
     if src_spec is None:
         raise ValueError("fixed_point_rescale_int requires a source quantization spec.")
     shift = int(shift)
@@ -331,24 +355,24 @@ def fixed_point_rescale_int(
     values = fixed_point_clip_int(
         w_int,
         qspec=src_spec,
-        dtype=tf.int64,
+        dtype="int64",
         overflow_mode=overflow_mode,
     )
 
     register_shift = int(src_spec["word_bits"]) - int(dst_spec["word_bits"]) - shift
     if register_shift >= 0:
-        divisor = tf.constant(2 ** register_shift, dtype=tf.int64)
-        candidate = tf.math.floordiv(values, divisor)
+        divisor = ops.convert_to_tensor(2 ** register_shift, dtype="int64")
+        candidate = ops.floor_divide(values, divisor)
     else:
-        candidate = values * tf.constant(2 ** (-register_shift), dtype=tf.int64)
+        candidate = values * ops.convert_to_tensor(2 ** (-register_shift), dtype="int64")
 
     dst_int = fixed_point_clip_int(
         candidate,
         qspec=dst_spec,
-        dtype=tf.int64,
+        dtype="int64",
         overflow_mode=overflow_mode,
     )
-    return tf.cast(dst_int, dtype)
+    return ops.cast(dst_int, dtype)
 
 
 def fixed_point_quantize(
@@ -369,8 +393,8 @@ def fixed_point_quantize(
     if spec is None:
         return w
 
-    tensor = tf.convert_to_tensor(w)
-    scale = tf.cast(2 ** int(spec["frac_bits"]), tensor.dtype)
+    tensor = ops.convert_to_tensor(w)
+    scale = ops.cast(2 ** int(spec["frac_bits"]), tensor.dtype)
     w_int = fixed_point_to_int(
         tensor,
         word_bits=spec["word_bits"],
@@ -379,7 +403,7 @@ def fixed_point_quantize(
         overflow_mode=overflow_mode,
         quantization_mode=quantization_mode,
     )
-    return tf.cast(w_int, tensor.dtype) / scale
+    return ops.cast(w_int, tensor.dtype) / scale
 
 
 def ste_fixed_point(
@@ -401,10 +425,10 @@ def ste_fixed_point(
         overflow_mode=overflow_mode,
         quantization_mode=quantization_mode,
     )
-    return w + tf.stop_gradient(q - w)
+    return w + ops.stop_gradient(q - w)
 
 
-class FixedPointConstraint(tf.keras.constraints.Constraint):
+class FixedPointConstraint(keras.constraints.Constraint):
     def __init__(
         self,
         qspec=None,

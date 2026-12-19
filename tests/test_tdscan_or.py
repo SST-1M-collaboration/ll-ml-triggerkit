@@ -36,7 +36,7 @@ def codes(seed=1, b=2, t=6):
 def brute_force(layer, x):
     """The definition, with python loops and python's ``|``, and nothing of the layer but its neighbour table, ring mask and weights."""
     w = layer.kernel_rings.numpy()[:, :, 0, 0, :]                     # (L, R, O)
-    neigh, mask = layer.neigh_idx.numpy(), layer.list_kernel_mask
+    neigh, mask = np.asarray(layer.neigh_idx), layer.list_kernel_mask
     pad = int(layer.pad_value)
     b, n, t = x.shape
     out = np.zeros((b, n, t, w.shape[-1]))
@@ -69,7 +69,7 @@ def test_seven_or_eight_is_fifteen(digicam_like):
     """The example of the discussion: two neighbours at 7 and 8 give 15 (the max would give 8, the sum 15), two at 8 give 8 (sum 16)."""
     layer = make_layer(digicam_like, filters=1, t=1, eps_t=0)
     layer.kernel_rings.assign(np.array([0.0, 1.0], dtype=np.float32).reshape(1, 2, 1, 1, 1))        # the score is ring 1 alone
-    neigh, mask = layer.neigh_idx.numpy(), layer.list_kernel_mask
+    neigh, mask = np.asarray(layer.neigh_idx), layer.list_kernel_mask
     patch = next(p for p in range(N) if (neigh[p] >= 0).all())
     ring1 = [neigh[patch, k] for k in range(layer.K) if mask[k] == 1]
     x = np.zeros((1, N, 1), dtype=np.float32)

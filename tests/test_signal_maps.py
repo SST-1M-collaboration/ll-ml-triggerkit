@@ -84,7 +84,7 @@ def tdscan_layer():
 
 def test_the_dilation_is_the_window_of_the_layer(tdscan_layer):
     """A signal at (patch n0, sample t0) lights exactly the cells whose window holds it: n0 among their neighbours, |t - t0| <= eps_t."""
-    neigh, eps_t, T = tdscan_layer.neigh_idx.numpy(), tdscan_layer.eps_t, 12
+    neigh, eps_t, T = np.asarray(tdscan_layer.neigh_idx), tdscan_layer.eps_t, 12
     dilate = receptive_field_dilation(tdscan_layer)
     for n0, t0 in ((100, 5), (0, 0), (431, T - 1), (250, 1)):
         mask = np.zeros((1, 432, T), np.float32); mask[0, n0, t0] = 1.0

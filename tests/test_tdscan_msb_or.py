@@ -46,7 +46,7 @@ def msb_select_or(values, msb=8):
 
 def brute_force(layer, x):
     w = layer.kernel_rings.numpy()[:, :, 0, 0, :]                     # (L, R, O)
-    neigh, mask = layer.neigh_idx.numpy(), layer.list_kernel_mask
+    neigh, mask = np.asarray(layer.neigh_idx), layer.list_kernel_mask
     pad = int(layer.pad_value)
     b, n, t = x.shape
     out = np.zeros((b, n, t, w.shape[-1]))
@@ -85,7 +85,7 @@ def test_examples(digicam_like):
     """7 and 8 give 8 (the OR gives 15), 4 and 3 give 7 (the max gives 4), 9, 2 and 12 give 13 (the OR of 9 and 12)."""
     layer = make_layer(digicam_like, filters=1, t=1, eps_t=0)
     layer.kernel_rings.assign(np.array([0.0, 1.0], dtype=np.float32).reshape(1, 2, 1, 1, 1))        # the score is ring 1 alone
-    neigh, mask = layer.neigh_idx.numpy(), layer.list_kernel_mask
+    neigh, mask = np.asarray(layer.neigh_idx), layer.list_kernel_mask
     patch = next(p for p in range(N) if (neigh[p] >= 0).all())
     ring1 = [neigh[patch, k] for k in range(layer.K) if mask[k] == 1]
     for values, expected in (([7, 8], 8.0), ([4, 3], 7.0), ([9, 2, 12], 13.0), ([0], 0.0)):

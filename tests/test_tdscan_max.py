@@ -35,7 +35,7 @@ def codes(seed=1, b=2, t=6, low=0):
 def brute_force(layer, x, reduce):
     """The definition, with python loops and nothing of the layer but its neighbour table, ring mask and weights."""
     w = layer.kernel_rings.numpy()[:, :, 0, 0, :]                     # (L, R, O)
-    neigh, mask = layer.neigh_idx.numpy(), layer.list_kernel_mask
+    neigh, mask = np.asarray(layer.neigh_idx), layer.list_kernel_mask
     b, n, t = x.shape
     out = np.zeros((b, n, t, w.shape[-1]))
     for p in range(n):
@@ -73,7 +73,7 @@ def test_the_drawing(digicam_like):
     """The example of the design sketch: centre 9 / 42 / 10 at t-1, t, t+1, the neighbours 7 10 12 13 14 plus 30 / 15 / 23:
     score = (9 w0 + 30 w1) + (42 w0 + 15 w1) + (10 w0 + 23 w1), with here one (w0, w1) per tap."""
     layer = make_layer(digicam_like, filters=1, t=3, neighbor_reduce="max")
-    neigh, mask = layer.neigh_idx.numpy(), layer.list_kernel_mask
+    neigh, mask = np.asarray(layer.neigh_idx), layer.list_kernel_mask
     patch = next(p for p in range(N) if (neigh[p] >= 0).all())       # a patch with its 6 neighbours
     ring1 = [neigh[patch, k] for k in range(layer.K) if mask[k] == 1]
     x = np.zeros((1, N, 3), dtype=np.float32)
@@ -91,7 +91,7 @@ def test_the_drawing(digicam_like):
 
 def test_a_missing_neighbour_counts_as_pad_value(digicam_like):
     layer = make_layer(digicam_like, filters=1, t=1, eps_t=0, neighbor_reduce="max", pad_value=0.0)
-    neigh = layer.neigh_idx.numpy()
+    neigh = np.asarray(layer.neigh_idx)
     edge = next(p for p in range(N) if (neigh[p] < 0).any())
     layer.kernel_rings.assign(np.array([0.0, 1.0], dtype=np.float32).reshape(1, 2, 1, 1, 1))        # the score is the max of ring 1
     x = np.full((1, N, 1), -3.0, dtype=np.float32)

@@ -105,6 +105,6 @@ def load_model(path, **kwargs):
     package -- including on the loss and metrics that ``compile()`` saved, which
     live outside ``models``. This wrapper imports all of them first.
     """
-    import tensorflow as tf
+    import keras
     register_custom_objects()
-    return tf.keras.models.load_model(path, **kwargs)
+    return keras.models.load_model(path, **kwargs)

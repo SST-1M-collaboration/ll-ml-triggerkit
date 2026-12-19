@@ -24,8 +24,9 @@ For a CNN whose mask head gives one logit per patch, ``(B, N)``, no dilation is 
 reduce_time=True)``, then ``y = {"mask": map_target(channels, mask)}`` with the same loss. The mask is then "the patches that carry signal INSIDE the window the model
 sees", where ``true_image >= n`` counts the photoelectrons of the whole readout.
 """
-import tensorflow as tf
-from tensorflow import keras
+import keras
+import numpy as np
+from keras import ops
 
 from triggerkit.training.npe_weighting import bce_target_and_weight
 
@@ -37,8 +38,8 @@ def signal_mask(true_signal, min_adc, reduce_time=False):
 
     The first edge of the TDSCAN score quantizer is 16 ADC: under it the TDSCAN sees nothing, so it is a natural ``min_adc`` for a map the TDSCAN has to find.
     """
-    mask = tf.cast(true_signal > min_adc, tf.float32)
-    return tf.reduce_max(mask, axis=-1) if reduce_time else mask
+    mask = ops.cast(true_signal > min_adc, "float32")
+    return ops.max(mask, axis=-1) if reduce_time else mask
 
 
 def receptive_field_dilation(tdscan_layer):
@@ -47,17 +48,18 @@ def receptive_field_dilation(tdscan_layer):
     Built from the layer itself: ``neigh_idx`` (N, K), -1 for a missing neighbour, the patch itself included, and ``eps_t``. At the borders of the window of samples a
     cell only sees the samples that exist.
     """
-    neigh = tf.constant(tdscan_layer.neigh_idx.numpy() if hasattr(tdscan_layer.neigh_idx, "numpy") else tdscan_layer.neigh_idx)            # (N, K)
-    valid = tf.cast(neigh >= 0, tf.float32)[None, :, :, None]
-    safe = tf.where(neigh < 0, 0, neigh)
+    neigh = np.asarray(tdscan_layer.neigh_idx)                                   # (N, K), numpy
+    valid = (neigh >= 0).astype(np.float32)[None, :, :, None]
+    safe = np.where(neigh < 0, 0, neigh).astype(np.int32)
     width = 2 * int(tdscan_layer.eps_t) + 1
 
     def dilate(mask):
-        around = tf.gather(mask, safe, axis=1) * valid                          # (B, N, K, T): the K patches the window of n reads
-        space = tf.reduce_max(around, axis=2)                                    # (B, N, T)
-        flat = tf.reshape(space, (-1, tf.shape(space)[2], 1))
-        flat = tf.nn.max_pool1d(flat, ksize=width, strides=1, padding="SAME")   # the samples t - eps_t .. t + eps_t
-        return tf.reshape(flat, tf.shape(space))
+        around = ops.take(mask, ops.convert_to_tensor(safe), axis=1) * ops.convert_to_tensor(valid)      # (B, N, K, T): the K patches the window of n reads
+        space = ops.max(around, axis=2)                                          # (B, N, T)
+        n, t = (space.shape[i] if space.shape[i] is not None else ops.shape(space)[i] for i in (1, 2))
+        flat = ops.reshape(space, (-1, t, 1))
+        flat = ops.max_pool(flat, pool_size=width, strides=1, padding="same")    # the samples t - eps_t .. t + eps_t
+        return ops.reshape(flat, (-1, n, t))
 
     return dilate
 
@@ -68,12 +70,12 @@ def map_target(channels, mask):
     A gamma the n_pe weighting counts keeps its mask as the target; one it ignores (weight 0) contributes nothing; an NSB event has an all-zero target (every cell
     is a negative) and its weight, 1. ``channels`` is ``features["npe_channels"]`` of ``TriggerDataset(npe_weighting=...)``.
     """
-    mask = tf.convert_to_tensor(mask, tf.float32)
+    mask = ops.convert_to_tensor(mask, dtype="float32")
     event_target, event_weight = bce_target_and_weight(channels)
-    shape = (-1,) + (1,) * (mask.shape.rank - 1)
-    target = mask * tf.reshape(event_target, shape)
-    weight = tf.broadcast_to(tf.reshape(event_weight, shape), tf.shape(target))
-    return tf.stack([target, weight], axis=-1)
+    shape = (-1,) + (1,) * (len(mask.shape) - 1)
+    target = mask * ops.reshape(event_target, shape)
+    weight = ops.broadcast_to(ops.reshape(event_weight, shape), ops.shape(target))
+    return ops.stack([target, weight], axis=-1)
 
 
 @keras.utils.register_keras_serializable(package="triggerkit")
@@ -109,23 +111,23 @@ class BalancedMapBCE(keras.losses.Loss):
         super().__init__(name=name, **kwargs)
 
     def call(self, y_true, y_pred):
-        target, weight = tf.cast(y_true[..., 0], tf.float32), tf.cast(y_true[..., 1], tf.float32)       # (B, *cells)
-        logits = tf.cast(y_pred, tf.float32)
-        rank = target.shape.rank
-        if rank is None or rank < 2:
+        target, weight = ops.cast(y_true[..., 0], "float32"), ops.cast(y_true[..., 1], "float32")       # (B, *cells)
+        logits = ops.cast(y_pred, "float32")
+        rank = len(target.shape)
+        if rank < 2:
             raise ValueError(f"BalancedMapBCE needs a map per event, (B, cells..., 2) targets; got y_true of shape {y_true.shape}")
-        per_filter = logits.shape.rank == rank + 1
-        event_weight = tf.reshape(weight, (tf.shape(weight)[0], -1))[:, 0]                                # (B,)
+        per_filter = len(logits.shape) == rank + 1
+        event_weight = ops.reshape(weight, (ops.shape(weight)[0], -1))[:, 0]                                # (B,)
         cells = tuple(range(1, rank))
         if per_filter:
-            target, labels = target[..., None], target[..., None] * tf.ones_like(logits)                  # the same target for every filter
+            target, labels = target[..., None], target[..., None] * ops.ones_like(logits)                  # the same target for every filter
         else:
             labels = target
-        bce = tf.nn.sigmoid_cross_entropy_with_logits(labels=labels, logits=logits)
+        bce = ops.binary_crossentropy(labels, logits, from_logits=True)
         w_pos, w_neg = target, 1.0 - target
-        pos = tf.math.divide_no_nan(tf.reduce_sum(bce * w_pos, axis=cells), tf.reduce_sum(w_pos, axis=cells))      # (B, [F])
-        neg = tf.math.divide_no_nan(tf.reduce_sum(bce * w_neg, axis=cells), tf.reduce_sum(w_neg, axis=cells))
+        pos = ops.divide_no_nan(ops.sum(bce * w_pos, axis=cells), ops.sum(w_pos, axis=cells))      # (B, [F])
+        neg = ops.divide_no_nan(ops.sum(bce * w_neg, axis=cells), ops.sum(w_neg, axis=cells))
         total = pos + neg
         if per_filter:
-            return tf.reduce_sum(total * event_weight[:, None], axis=-1)                                  # (B,)
+            return ops.sum(total * event_weight[:, None], axis=-1)                                  # (B,)
         return total * event_weight

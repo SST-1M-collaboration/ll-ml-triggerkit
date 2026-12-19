@@ -1,12 +1,14 @@
-import tensorflow as tf
+import keras
+import numpy as np
+from keras import ops
 from ctapipe.instrument import CameraGeometry
 import astropy.units as u
 
 
 from triggerkit.camera import sst1m
 
-@tf.keras.utils.register_keras_serializable(package="Trigger")
-class DigitalSum(tf.keras.layers.Layer):
+@keras.utils.register_keras_serializable(package="Trigger")
+class DigitalSum(keras.layers.Layer):
     def __init__(self, input_geometry: CameraGeometry, neighbors, mode="patch7", threshold_flower=None, **kwargs):
         super().__init__(**kwargs)
         self.mode = mode
@@ -31,7 +33,7 @@ class DigitalSum(tf.keras.layers.Layer):
         self.output_geometry = self.generate_output_geometry()
 
         # Works if all rows have same length (dense)
-        self.neigh = tf.constant(self.neighbors, dtype=tf.int32)
+        self.neigh = np.asarray(self.neighbors, dtype=np.int32)          # numpy: turned into a tensor of the backend in call (keras.ops only)
 
     def generate_output_geometry(self):
         if self.input_geometry.name == "DigiCam" or self.input_geometry.name == "DigiCam_R0Alpha":
@@ -61,28 +63,25 @@ class DigitalSum(tf.keras.layers.Layer):
 
     def call(self, inputs):
         x = inputs
-        if x.shape.rank == 3:
-            x = x[..., tf.newaxis]  # (B, N, T, 1)
-
-        # digital_sum_result = np.array([np.sum(wf[self.digi_sum_channel_list[i]], axis=0) for i in np.arange(0, len(self.digi_sum_channel_list))])
+        if len(x.shape) == 3:
+            x = ops.expand_dims(x, -1)  # (B, N, T, 1)
 
         # neigh: (M, K) with -1 used as padding
-        valid = tf.not_equal(self.neigh, -1)                  # (M, K) bool
-        safe  = tf.where(valid, self.neigh, 0)                # (M, K) int, replace -1 -> 0
+        valid = self.neigh != -1                               # (M, K) bool
+        safe = np.where(valid, self.neigh, 0)                  # (M, K) int, replace -1 -> 0
 
-        gathered = tf.gather(x, safe, axis=1)                 # (B, M, K, T, C) where C=1
+        gathered = ops.take(x, ops.convert_to_tensor(safe), axis=1)      # (B, M, K, T, C) where C=1
 
         # expand mask to (1, M, K, 1, 1) so it broadcasts over B, T, C
-        mask = valid[tf.newaxis, :, :, tf.newaxis, tf.newaxis]
+        mask = ops.convert_to_tensor(valid[None, :, :, None, None])
 
         # zero out invalid entries
-        gathered = tf.where(mask, gathered, tf.zeros_like(gathered))
+        gathered = ops.where(mask, gathered, ops.zeros_like(gathered))
 
-        summed = tf.reduce_sum(gathered, axis=2)              # (B, M, T, C)
+        summed = ops.sum(gathered, axis=2)                     # (B, M, T, C)
         if self.threshold_flower is not None:
-            return tf.cast(summed > self.threshold_flower, summed.dtype)
+            return ops.cast(summed > self.threshold_flower, summed.dtype)
         return summed
-        # return tf.squeeze(summed, axis=-1)            # (B, M, T)
 
     def get_config(self):
         config = super().get_config()

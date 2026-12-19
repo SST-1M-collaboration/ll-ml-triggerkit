@@ -3,7 +3,8 @@
 """
 
 import numpy as np
-import tensorflow as tf
+import keras
+from keras import ops
 
 
 def make_decreasing_ring_init(jitter_std=0.05, floor=1e-4):
@@ -13,13 +14,13 @@ def make_decreasing_ring_init(jitter_std=0.05, floor=1e-4):
     Small jitter keeps weights distinct without breaking the ordering.
     """
     def init(shape, dtype=None):
-        dtype = dtype or tf.keras.backend.floatx()
+        dtype = keras.backend.standardize_dtype(dtype or keras.backend.floatx())
         _, R, _, _, _ = shape
-        base = 1.0 / (tf.range(R, dtype=dtype) + 1.0)
-        scale = tf.reshape(base, (1, R, 1, 1, 1))
-        noise = tf.random.truncated_normal(shape, mean=0.0, stddev=jitter_std, dtype=dtype)
+        base = 1.0 / (ops.arange(R, dtype=dtype) + 1.0)
+        scale = ops.reshape(base, (1, R, 1, 1, 1))
+        noise = keras.random.truncated_normal(shape, mean=0.0, stddev=jitter_std, dtype=dtype)
         w = scale * (1.0 + noise)
-        return tf.maximum(w, tf.constant(floor, dtype=dtype))
+        return ops.maximum(w, ops.convert_to_tensor(floor, dtype=dtype))
     return init
 
 
