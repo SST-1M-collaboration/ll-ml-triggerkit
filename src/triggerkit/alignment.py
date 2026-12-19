@@ -18,7 +18,6 @@ from dataclasses import dataclass
 from typing import Dict, Optional
 
 import numpy as np
-import tensorflow as tf
 
 from triggerkit.cascade import Full, TriggerCascade, _crop
 
@@ -145,7 +144,7 @@ class Aligner:
         stage = self.cascade.stages[0]
         n_obs = int(stage.num_samples)
         observed = _crop(wf, np.full(wf.shape[0], self.observe_start, dtype=np.int64), n_obs)
-        inputs = self.cascade._pack_inputs(stage, tf.convert_to_tensor(observed), tf.convert_to_tensor(ped))
+        inputs = self.cascade._pack_inputs(stage, observed, np.asarray(ped))
         fired, _score, t_rel = self.cascade._run_stage(0, inputs)
         passed = fired & (t_rel >= 0)
         t_trig = np.where(passed, self.observe_start + t_rel, -1).astype(np.int64)

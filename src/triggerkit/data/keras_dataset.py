@@ -245,14 +245,21 @@ def train_val_batches(dataset, *, pack: Optional[Transform] = None, **kwargs) ->
     train_files, val_files = dataset.split_files()
     extra = dataset.split_extra_files()
     out = []
+    dataset._splits = {}
     for files, training in ((train_files, True), (val_files, False)):
         if not files:
             out.append(None)
             continue
-        reader, _ = dataset._reader(files, training=training, extra_files={p: split[0 if training else 1] for p, split in extra.items()})
+        extra_files = {p: split[0 if training else 1] for p, split in extra.items()}
+        reader, _ = dataset._reader(files, training=training, extra_files=extra_files)
         features, labels = reader.ram_arrays()
         seed = dataset.seed if training else dataset.seed + 2905                      # the roll seeds of TriggerDataset._config
         # TriggerDataset keeps only the full batches when it cuts a window (_full_batches); without a window its last batch can be short
-        out.append(NumpyBatches(features, labels, dataset.batch_size, shuffle=training, seed=seed, transforms=_transforms(dataset, training, pack),
-                                drop_remainder=dataset._plans is not None, **kwargs))
+        common = dict(shuffle=training, seed=seed, drop_remainder=dataset._plans is not None)
+        out.append(NumpyBatches(features, labels, dataset.batch_size, transforms=_transforms(dataset, training, pack), **common, **kwargs))
+        # what the split holds, for TriggerDataset.summary(): the same batches before ``pack`` (the same arrays, not a copy)
+        dataset._splits["train" if training else "val"] = {
+            "files": {"gamma": list(files), "nsb": list(reader.nsb_files), **{p: list(f) for p, f in extra_files.items()}},
+            "ds": NumpyBatches(features, labels, dataset.batch_size, transforms=_transforms(dataset, training, None), **common), "in_ram": True}
+    print(dataset.summary(), flush=True)
     return out[0], out[1]

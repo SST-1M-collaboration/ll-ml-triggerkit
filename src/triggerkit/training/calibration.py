@@ -4,14 +4,14 @@ Runs the chain up to its pre-threshold score on a small gamma+NSB sample and
 picks ``tau`` (and optionally ``temp``) from the resulting score split. 
 """
 
+import keras
 import numpy as np
-import tensorflow as tf
+from keras import ops
 
 from triggerkit.FileIO.paths import normalize_files
 from triggerkit.FileIO.FileOpenerCTAO import (
     AsyncFileOpenerProcess,
     SimTelTFDataset,
-    iterate_batches,
     SimTelTFDatasetConfig,
 )
 
@@ -50,24 +50,24 @@ def _score_distributions(chain, score_tensor, gamma_files, config):
     """Run a forward pass and split pre-threshold scores into gamma / NSB."""
     chain._require_full_datacube()                      # before any file is opened
     gamma_files = normalize_files(gamma_files, name="gamma_files", require_nonempty=True)
-    pre_threshold_model = tf.keras.Model(inputs=chain.model_inputs(), outputs=score_tensor)
+    pre_threshold_model = keras.Model(inputs=chain.model_inputs(), outputs=score_tensor)
     pack_inputs = chain.pack_model_inputs
 
-    ds = SimTelTFDataset(
+    batches = SimTelTFDataset(
         gamma_files=gamma_files[: max(2, min(4, len(gamma_files)))],
         nsb_files=chain.simtel_nsb_path,
         opener_cls=AsyncFileOpenerProcess,
         config=config,
-    ).dataset()
+    ).numpy_batches()                                   # numpy batches, no tf.data (the shuffle and the NSB rolls are numpy's draws)
 
     scores_g, scores_n = [], []
-    for feat, lbl in iterate_batches(ds):
-        wf = chain._reshape_waveform(tf.cast(feat["waveform"], tf.uint16))          # refuses a chain shorter than the files (a bare reshape mixed the samples silently)
-        ped = tf.reshape(tf.cast(feat["pedestal"], tf.int32), (-1, chain.num_pixels))
-        scores = pre_threshold_model(pack_inputs(wf, ped), training=False).numpy()
+    for feat, lbl in batches:
+        wf = chain._reshape_waveform(np.asarray(feat["waveform"], dtype=np.uint16))          # refuses a chain shorter than the files (a bare reshape mixed the samples silently)
+        ped = np.asarray(feat["pedestal"], dtype=np.int32).reshape(-1, chain.num_pixels)
+        scores = np.asarray(ops.convert_to_numpy(pre_threshold_model(pack_inputs(wf, ped), training=False)))
         # (B,) or (B, F) multi-filter scores -> one value per event (best filter)
         scores = scores.reshape(scores.shape[0], -1).max(axis=1)
-        l = lbl.numpy().reshape(-1)
+        l = np.asarray(lbl).reshape(-1)
         scores_g.extend(scores[l == 1].tolist())
         scores_n.extend(scores[l == 0].tolist())
 

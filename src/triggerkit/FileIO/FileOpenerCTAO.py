@@ -414,6 +414,9 @@ class SimTelTFDataset:
         TensorFlow's (the same statistics, not the same numbers). With ``ignore_errors`` a reader that fails ends the stream with a warning (``tf.data`` ended
         it without a word); without it the error is raised as it is.
         """
+        if self.cfg.load_ram:
+            yield from self._numpy_batches_from_ram()
+            return
         self._reset_quotas()
         stream = self._stream_factory()
         dtypes, padding = self._numpy_dtypes(), self._numpy_padding()
@@ -475,6 +478,30 @@ class SimTelTFDataset:
                 rows, index = [], index + 1
         if rows:
             yield batch(rows, index)
+
+    def _numpy_batches_from_ram(self):
+        """:meth:`numpy_batches` of a split read into RAM (``load_ram``): the cached events, in their order or (``shuffle_samples``) in a new random order of the
+        whole split at every pass; ``repeat`` goes on for ever. The NSB roll draws again at every pass unless ``reseed_each_pass``."""
+        from triggerkit.data.keras_dataset import nsb_roll
+
+        features, labels = self.ram_arrays()
+        n, size = len(labels), int(self.cfg.batch_size)
+        while True:
+            count = self.__dict__.get("_numpy_passes", 0)
+            self._numpy_passes = count + 1
+            order = np.random.default_rng([int(self.cfg.seed), count]).permutation(n) if self.cfg.shuffle_samples else None
+            for index, start in enumerate(range(0, n, size)):
+                rows = slice(start, min(start + size, n)) if order is None else np.sort(order[start:start + size])
+                batch = {key: (value[rows].copy() if order is None else value[rows]) for key, value in features.items()}      # a copy: the roll writes in place
+                batch_labels = labels[rows].copy()
+                if self.cfg.emit_true_signal:
+                    batch["true_signal"] = batch["true_signal"].astype(np.float32)
+                if self.cfg.nsb_roll_augment:
+                    drawn = 0 if self.cfg.reseed_each_pass else count
+                    batch, batch_labels = nsb_roll(batch, batch_labels, np.random.default_rng([int(self.cfg.nsb_roll_seed), drawn, index]))
+                yield batch, batch_labels
+            if not self.cfg.repeat:
+                return
 
     def _numpy_dtypes(self):
         """``{feature: numpy dtype}`` (and ``"label"``) of an event: the types of :meth:`_output_signature`."""

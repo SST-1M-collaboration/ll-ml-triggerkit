@@ -11,13 +11,13 @@ selection independent on both sides.
 """
 
 import numpy as np
-import tensorflow as tf
+import keras
+from keras import ops
 
 from triggerkit.FileIO.paths import normalize_files
 from triggerkit.FileIO.FileOpenerCTAO import (
     AsyncFileOpenerProcess,
     SimTelTFDataset,
-    iterate_batches,
     SimTelTFDatasetConfig,
 )
 
@@ -108,28 +108,29 @@ def collect_multi_filter_scores(chain, score_outputs, gamma_files, config=None, 
     single = not isinstance(score_outputs, (list, tuple))
     outputs = [score_outputs] if single else list(score_outputs)
 
-    score_model = tf.keras.Model(inputs=chain.model_inputs(), outputs=outputs)
+    score_model = keras.Model(inputs=chain.model_inputs(), outputs=outputs)
     pack_inputs = chain.pack_model_inputs
 
-    ds = SimTelTFDataset(
+    batches = SimTelTFDataset(
         gamma_files=gamma_files,
         nsb_files=chain.simtel_nsb_path,
         opener_cls=AsyncFileOpenerProcess,
         config=config,
-    ).dataset()
+    ).numpy_batches()                                   # numpy batches, no tf.data (the shuffle and the NSB rolls are numpy's draws)
 
     g_chunks = [[] for _ in outputs]
     n_chunks = [[] for _ in outputs]
-    for feat, lbl in iterate_batches(ds):
-        wf = chain._reshape_waveform(tf.cast(feat["waveform"], tf.uint16))          # refuses a chain shorter than the files (a bare reshape mixed the samples silently)
-        ped = tf.reshape(tf.cast(feat["pedestal"], tf.int32), (-1, chain.num_pixels))
+    for feat, lbl in batches:
+        wf = chain._reshape_waveform(np.asarray(feat["waveform"], dtype=np.uint16))          # refuses a chain shorter than the files (a bare reshape mixed the samples silently)
+        ped = np.asarray(feat["pedestal"], dtype=np.int32).reshape(-1, chain.num_pixels)
         preds = score_model(pack_inputs(wf, ped), training=False)
         if single:
             preds = [preds]
-        l = lbl.numpy().reshape(-1)
+        preds = [np.asarray(ops.convert_to_numpy(p)) for p in preds]
+        l = np.asarray(lbl).reshape(-1)
         is_g, is_n = l == 1, l == 0
         if n_pe_min is not None:
-            is_g = is_g & (feat["n_pe"].numpy().reshape(-1) >= float(n_pe_min))
+            is_g = is_g & (np.asarray(feat["n_pe"]).reshape(-1) >= float(n_pe_min))
         for i, p in enumerate(preds):
             arr = np.asarray(p).reshape(l.shape[0], -1)  # (B, F)
             g_chunks[i].append(arr[is_g])

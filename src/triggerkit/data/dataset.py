@@ -985,8 +985,8 @@ class TriggerDataset:
             if info["in_ram"] and "events" not in info:
                 events, zone = {}, {}
                 for features, _ in info["ds"]:
-                    particle = features["particle"].numpy().reshape(-1)
-                    in_zone = (features["npe_channels"].numpy()[..., 3].reshape(len(particle), -1).max(axis=1) > 0.5) if zone_on else np.zeros(len(particle), bool)
+                    particle = np.asarray(features["particle"]).reshape(-1)            # a tf.data batch or a numpy one
+                    in_zone = (np.asarray(features["npe_channels"])[..., 3].reshape(len(particle), -1).max(axis=1) > 0.5) if zone_on else np.zeros(len(particle), bool)
                     for code in np.unique(particle):
                         name = names[int(code)]
                         events[name] = events.get(name, 0) + int((particle == code).sum())
