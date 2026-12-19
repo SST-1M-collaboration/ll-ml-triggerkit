@@ -186,3 +186,105 @@ def test_the_transforms_agree_with_their_definition():
     with_channels, _ = npe_channels(NpeWeighting(n_low=60.0, n_high=90.0), per_board=True)(out, binary, None)
     assert with_channels["npe_channels"].shape == (64, 3, 4)
     np.testing.assert_allclose(with_channels["npe_channels"][..., 2], np.broadcast_to(np.where(binary == 1, 0.0, out["particle_weight"])[:, None], (64, 3)))      # the negatives count as their weight
+
+
+# ------------------------------------------------------------------------------ events selected: a gate, an upstream trigger
+from triggerkit.alignment import Window
+from triggerkit.data.keras_dataset import SelectedBatches
+from triggerkit.TriggerChain import TriggerChain
+
+
+@pytest.fixture(scope="module")
+def gated_files(tmp_path_factory):
+    d = tmp_path_factory.mktemp("selected")
+    gamma = [write_ctapipe_h5(d / f"g{i}.h5", n_events=20, seed=i) for i in range(4)]
+    nsb = [write_ctapipe_h5(d / "n.h5", n_events=60, kind="nsb", seed=10)]
+    gamma82 = [write_ctapipe_h5(d / f"g82_{i}.h5", n_events=20, seed=i + 1, n_samples=82, pulse_samples=(30, 35)) for i in range(2)]
+    nsb82 = [write_ctapipe_h5(d / "n82.h5", n_events=20, kind="nsb", seed=11, n_samples=82)]
+    return gamma, nsb, gamma82, nsb82
+
+
+def patch7_chain(gamma, nsb, tau, num_samples=None):
+    chain = TriggerChain(gamma, simtel_nsb_path=nsb, num_samples=num_samples)
+    chain.add_stage("digital_sum", mode="patch7")
+    chain.add_stage("global_max_pooling_2d")
+    chain.add_stage("threshold", init_tau=tau, temp=1.0, binary_output=True)
+    chain.compile_chain()
+    return chain
+
+
+def test_a_gate_keeps_what_it_fires_on_as_the_tf_data_path_does(gated_files):
+    gamma, nsb, _, _ = gated_files
+    gate = patch7_chain(gamma, nsb, tau=750.0)                         # the synthetic pulses pass, the NSB baseline does not
+    dataset = TriggerDataset(gamma, nsb, batch_size=8, tel_id_only=1, percent_validation=0.5, load_ram=True, gated_by=gate, nsb_roll=False)
+    val = assert_same_validation(dataset)                              # the same batches, in the same order
+    assert isinstance(val, SelectedBatches) and 0 < val.n_selected < len(val.labels)
+    train, _ = train_val_batches(dataset)
+    reference, _ = dataset.train_val_datasets()
+    for i in range(len(train)):
+        features, label = train[i]
+        assert len(label) == 8 and dataset.gate_mask(features["waveform"][:, 0].astype(np.uint16), features["pedestal"].astype(np.int32)).all()
+    # the training is shuffled: the same number of full batches (the events a gate keeps do not depend on the order)
+    assert len(train) == sum(1 for _ in reference) > 0
+
+
+def test_a_rolled_nsb_is_selected_again_at_every_epoch_and_keras_follows(gated_files):
+    import keras
+
+    gamma, nsb, _, _ = gated_files
+    gate = patch7_chain(gamma, nsb, tau=704.0)                         # just above the NSB baseline (7 patches of 100): a part of the NSB passes, which one depends on the roll
+    dataset = TriggerDataset(gamma, nsb, batch_size=4, tel_id_only=1, percent_validation=0.5, load_ram=True, gated_by=gate, nsb_roll=True)
+
+    def pack(features, label, rng):
+        return features["waveform"].reshape(len(label), -1).astype(np.float32) / 4096.0, np.asarray(label, np.float32).reshape(-1, 1)
+
+    train, val = train_val_batches(dataset, pack=pack)
+    plain, _ = train_val_batches(dataset)
+    seen = []
+    for epoch in range(3):
+        rows = [plain[i] for i in range(len(plain))]
+        for features, label in rows:
+            assert dataset.gate_mask(features["waveform"][:, 0].astype(np.uint16), features["pedestal"].astype(np.int32)).all()      # the ROLLED event passes the gate
+        seen.append((plain.n_selected, len(plain)))
+        assert len(plain) == plain.n_selected // 4
+        plain.on_epoch_end(); plain.on_epoch_end()                     # Keras calls it twice between two epochs: one new epoch
+        assert plain.epoch == epoch + 1
+    first = [val[i][0].sum() for i in range(len(val))]
+    val.on_epoch_end()
+    assert first == [val[i][0].sum() for i in range(len(val))]         # the validation: the same rolls and the same selection at every pass
+    model = keras.Sequential([keras.Input((432 * 50,)), keras.layers.Dense(1)])
+    model.compile(optimizer="adam", loss=keras.losses.BinaryCrossentropy(from_logits=True))
+    history = model.fit(train, validation_data=val, epochs=3, verbose=0).history
+    assert len(history["loss"]) == 3 and np.isfinite(history["loss"]).all() and np.isfinite(history["val_loss"]).all()
+
+
+def test_a_window_aligned_on_the_upstream_trigger(gated_files):
+    _, _, gamma82, nsb82 = gated_files
+    upstream = patch7_chain(gamma82, nsb82, tau=730.0, num_samples=50)
+    simulation = Simulation(gamma=gamma82, nsb=NsbSet(nsb82, align="given", at=22, n_simulated=1000, made_by=dict(trigger="digital_sum", threshold=730.0)))
+    dataset = TriggerDataset(simulation, batch_size=8, tel_id_only=1, percent_validation=0.5, load_ram=True, window=Window(16, 4), align_with=upstream,
+                             observe=Fixed(16, 50), nsb_roll=False)
+    val = assert_same_validation(dataset, ("t_trig", "window_start"))
+    features, label = val[0]
+    assert features["waveform"].shape == (8, 1, 432, 16)
+    gammas = np.concatenate([val[i][1] for i in range(len(val))]) == 1
+    start = np.concatenate([val[i][0]["window_start"] for i in range(len(val))])
+    trig = np.concatenate([val[i][0]["t_trig"] for i in range(len(val))])
+    np.testing.assert_array_equal(start[gammas], trig[gammas] - 4)                     # the trigger sample sits 4 samples into the window
+    assert (trig[~gammas] == 22).all() and (start[~gammas] == 18).all()                # the NSB was aligned already: cut at 22 - 4
+    # an upstream that never fires: every gamma is dropped, the NSB (given) stays
+    quiet = patch7_chain(gamma82, nsb82, tau=5000.0, num_samples=50)
+    simulation = Simulation(gamma=gamma82, nsb=NsbSet(nsb82, align="given", at=22, n_simulated=1000, made_by=dict(trigger="digital_sum")))
+    dropped = TriggerDataset(simulation, batch_size=4, tel_id_only=1, percent_validation=0.5, load_ram=True, window=Window(16, 4), align_with=quiet,
+                             observe=Fixed(16, 50), nsb_roll=False)
+    train, _ = train_val_batches(dropped)
+    labels = np.concatenate([train[i][1] for i in range(len(train))])
+    assert len(labels) > 0 and (labels == 0).all()
+
+
+def test_a_gate_with_a_fixed_window_cuts_after_the_gate(gated_files):
+    _, _, gamma82, nsb82 = gated_files
+    gate = patch7_chain(gamma82, nsb82, tau=730.0)                     # sees the whole 82 samples
+    dataset = TriggerDataset(gamma82, nsb82, batch_size=4, tel_id_only=1, percent_validation=0.5, load_ram=True, gated_by=gate, window=Fixed(20, 30), nsb_roll=False)
+    val = assert_same_validation(dataset, ("t_trig", "window_start"))
+    assert val[0][0]["waveform"].shape == (4, 1, 432, 30) and set(val[0][0]["window_start"]) == {20}

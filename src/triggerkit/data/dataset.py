@@ -57,7 +57,17 @@ Design points agreed for the package refactor:
 import warnings
 
 import numpy as np
-import tensorflow as tf
+class _LazyTensorFlow:
+    """TensorFlow, imported when it is first used: only the ``tf.data`` path of this module needs it, and the package must import (and its numpy loaders
+    work) where TensorFlow is not installed."""
+
+    def __getattr__(self, name):
+        import tensorflow
+
+        return getattr(tensorflow, name)
+
+
+tf = _LazyTensorFlow()
 
 from triggerkit.alignment import plan_sources
 from triggerkit.cascade import Full
@@ -856,8 +866,7 @@ class TriggerDataset:
             if rows.size == 0:
                 break
             with CHAIN_LOCK:                                # the train and the validation streams share the gate: the call and the decision on its score are one step
-                out = gate.model(gate.pack_model_inputs(tf.convert_to_tensor(wf[rows]),
-                                                        tf.convert_to_tensor(ped[rows])), training=False)
+                out = gate.model(gate.pack_model_inputs(wf[rows], ped[rows]), training=False)       # numpy in: no tensor of one backend
                 fired = chain_fired(gate.model, out)        # the gate's threshold comparison of its score, not a soft output against 0.5
             keep[rows[~fired]] = False
         return keep

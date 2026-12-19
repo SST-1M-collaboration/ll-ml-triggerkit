@@ -4,7 +4,7 @@ The CNN half of the chain changes shape constantly between experiments, so it
 should not be hardcoded. This body lets you write it out as a list -- conv,
 pool, relu, the scatter adapter, a threshold -- and swap it freely::
 
-    from tensorflow import keras
+    import keras
     from triggerkit.models import SequentialBody
 
     body = SequentialBody([
@@ -36,7 +36,7 @@ Named layers (``layer.name``) and the returned handles are collected into the
 ``handles`` dict so runners can grab the classifier / threshold afterwards.
 """
 
-from tensorflow import keras
+import keras
 
 from triggerkit.models.base import TriggerBody
 from triggerkit.models.layers import (

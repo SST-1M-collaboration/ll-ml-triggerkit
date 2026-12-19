@@ -41,11 +41,12 @@ print("RESULT " + json.dumps({"backend": keras.backend.backend(), "epochs": trai
 '''
 
 
-def _run(backend):
+def _run(backend, block_tensorflow=False):
     src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
     env = {**os.environ, "KERAS_BACKEND": backend, "CUDA_VISIBLE_DEVICES": "", "TF_CPP_MIN_LOG_LEVEL": "3",
            "PYTHONPATH": os.pathsep.join([src, os.environ.get("PYTHONPATH", "")])}
-    done = subprocess.run([sys.executable, "-c", SCRIPT], env=env, capture_output=True, text=True, timeout=600)
+    script = ('import sys\nsys.modules["tensorflow"] = None          # "import tensorflow" raises ImportError\n' if block_tensorflow else "") + SCRIPT
+    done = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=600)
     assert done.returncode == 0, done.stderr[-3000:]
     return json.loads(next(line for line in done.stdout.splitlines() if line.startswith("RESULT "))[7:])
 
@@ -68,11 +69,11 @@ def test_the_batches_are_the_same_numbers_under_every_backend():
     assert len(set(sums.values())) == 1, sums
 
 
-@pytest.mark.xfail(strict=True, reason="keras_dataset.py needs numpy and Keras only, but importing it runs triggerkit/data/__init__.py, which imports TriggerDataset "
-                                      "and with it TensorFlow: the next step of the keras-pure work")
 @pytest.mark.parametrize("backend, module", [("torch", "torch"), ("jax", "jax")])
-def test_the_loader_does_not_import_tensorflow(backend, module):
-    """Not true yet (see the xfail): TensorFlow must still be installed, whatever the backend."""
+def test_the_loader_works_where_tensorflow_cannot_be_imported(backend, module):
+    """triggerkit never needs TensorFlow under another backend: the same training runs with ``import tensorflow`` made to fail. (Keras itself imports
+    TensorFlow when it is installed, to recognise a ``tf.data`` input: that is why the import is blocked here instead of looked for afterwards.)"""
     if importlib.util.find_spec(module) is None:
         pytest.skip(f"{module} is not installed")
-    assert _run(backend)["tensorflow"] is False
+    out = _run(backend, block_tensorflow=True)
+    assert out["backend"] == backend and out["val_accuracy"] > 0.95

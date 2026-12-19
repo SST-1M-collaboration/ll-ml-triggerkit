@@ -6,7 +6,19 @@ import numpy as np
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
-import tensorflow as tf
+
+class _LazyTensorFlow:
+    """TensorFlow, imported when it is first used: only the ``tf.data`` path of this module needs it, and the package must import (and its numpy loaders
+    work) where TensorFlow is not installed."""
+
+    def __getattr__(self, name):
+        import tensorflow
+
+        return getattr(tensorflow, name)
+
+
+tf = _LazyTensorFlow()
+
 
 # FileType / FileOpenerCTAO / AsyncFileOpenerProcess live in their own,
 # TensorFlow-free module -- see AsyncFileOpener.py's docstring for why (short
@@ -302,7 +314,10 @@ class SimTelTFDataset:
         """Events held in RAM once ``dataset()`` has loaded them (``load_ram=True``), else ``None``: what a caller needs to tell Keras how many batches an epoch has."""
         return None if self._ram_cache is None else int(len(self._ram_cache[1]))
 
-    def dataset(self) -> tf.data.Dataset:
+    def dataset(self):
+        """The ``tf.data`` pipeline of the dataset (TensorFlow, imported here only: nothing else in this module needs it). The numpy way is :meth:`numpy_batches`."""
+        import tensorflow as tf
+
         self._reset_quotas()
 
         rng = np.random.default_rng(self.cfg.seed)
@@ -528,7 +543,7 @@ class SimTelTFDataset:
         padding.update({"n_pe": -1.0, "event_id": -1, "tel_id": -1, "file_index": -1, "window_start": -1, "t_trig": -1})
         return padding
 
-    def _true_signal_to_float32(self, ds: tf.data.Dataset) -> tf.data.Dataset:
+    def _true_signal_to_float32(self, ds):
         """The true signal travels and is shuffled as float16 (what the file stores); the batches the models see are float32."""
         if not self.cfg.emit_true_signal:
             return ds
@@ -548,7 +563,7 @@ class SimTelTFDataset:
             cache[shape] = zeros
         return cache[shape]
 
-    def _maybe_apply_nsb_roll(self, ds: tf.data.Dataset) -> tf.data.Dataset:
+    def _maybe_apply_nsb_roll(self, ds):
         """Give each NSB row a fresh, independent random pixel-index rotation.
 
         Runs after padded_batch so the shift is drawn per batch (not once for
@@ -837,7 +852,9 @@ class SimTelTFDataset:
         self,
         file_label_pairs: List[Tuple[str, int]],
         rng: np.random.Generator,
-    ) -> tf.data.Dataset:
+    ):
+        import tensorflow as tf
+
         feat_arrays, labels_arr = self._ensure_ram_cache(file_label_pairs, rng)
         # host memory on purpose: with a GPU visible, the default placement copies the whole
         # cached split to the device as one constant and runs out of GPU memory on large splits

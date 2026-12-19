@@ -11,9 +11,10 @@ The datasets yield ``(inputs, targets)`` as ``ExactMetrics`` expects, and ``targ
 (``features["particle"]``) under ``particle_key``. The values go to ``logs`` as ``val_<type>_at_nsb`` (and ``val_cut``).
 """
 import numpy as np
-from tensorflow import keras
+import keras
 
 from triggerkit.data.simulation import PARTICLES
+from triggerkit.data.keras_dataset import first_batches
 from triggerkit.Statistics.metrics import pick_threshold_from_scores
 
 NAMES = {code: name for name, code in PARTICLES.items()}
@@ -24,11 +25,11 @@ class ParticleRates(keras.callbacks.Callback):
 
     Parameters
     ----------
-    val_ds : tf.data.Dataset
+    val_ds : batches (a numpy loader of ``triggerkit.data.keras_dataset``, or a ``tf.data.Dataset``)
         Batches ``(inputs, targets)`` of the validation stream; ``targets[particle_key]`` is the type code of every event (``features["particle"]``).
         The cut is set on its NSB events.
-    watch : dict {name: tf.data.Dataset} or None
-        Sources that are scored with the same cut and not learned from (``TriggerDataset.watch_datasets()``), printed under their name.
+    watch : dict {name: batches} or None
+        Sources that are scored with the same cut and not learned from (``triggerkit.data.keras_dataset.watch_batches(dataset)``, or ``TriggerDataset.watch_datasets()``), printed under their name.
     output : str
         Name of the model output that holds the score, when the model returns a dict.
     particle_key : str
@@ -50,7 +51,7 @@ class ParticleRates(keras.callbacks.Callback):
 
     def _score(self, dataset):
         scores, particles = [], []
-        for x, y in dataset.take(self.batches):
+        for x, y in first_batches(dataset, self.batches):
             if not len(np.asarray(y[self.particle_key]).reshape(-1)):          # a batch every event of which an upstream trigger dropped
                 continue
             out = self.model.predict_on_batch(x)               # a compiled call, as ExactMetrics: the eager call of the quantized hexagonal layers failed at random on the GPU

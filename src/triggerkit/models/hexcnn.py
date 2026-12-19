@@ -16,7 +16,7 @@ package stays importable without the optional ``[hexcnn]`` extra. This is just a
 preset; for a different CNN write your own ``SequentialBody`` layer list.
 """
 
-from tensorflow import keras
+import keras
 
 from triggerkit.models.sequential import SequentialBody
 

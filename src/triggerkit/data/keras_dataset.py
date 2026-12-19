@@ -1,11 +1,10 @@
 """Batches for ``model.fit`` without ``tf.data``: a :class:`keras.utils.PyDataset` over the events of a split held in RAM, numpy only.
 
 EXPLORATORY (branch ``keras-pure``): a backend-agnostic triggerkit. Keras feeds a ``PyDataset`` to the model under any backend (TensorFlow, JAX,
-PyTorch), and the batches are built with numpy. :func:`train_val_batches` gives the batches of a :class:`TriggerDataset` read into RAM
-(``load_ram=True``): a window that does not depend on the event (cut by the reader), gamma, NSB and the extra event types (protons, muons) with
-their weights, the NSB roll, the gamma rotations, the n_pe channels, the per-board labels, the truth maps, a real noise. Not covered yet, and
-refused instead of read wrongly: a streamed split (``load_ram=False``), a gate (``gated_by``) and a window aligned on a trigger (both drop events,
-so the batches of an epoch are not known in advance).
+PyTorch), and the batches are built with numpy. :func:`train_val_batches` gives the batches of a :class:`TriggerDataset`: a window that does not depend on the event (cut by the reader), gamma, NSB and the extra event types (protons, muons) with
+their weights, the NSB roll, the gamma rotations, the n_pe channels, the per-board labels, the truth maps, a real noise, a gate (``gated_by``) and a
+window aligned on an upstream trigger (:class:`SelectedBatches`: the events that pass are selected again at every epoch), and a split too large for
+the memory, read from the files as the training goes (``load_ram=False``, :class:`StreamBatches`).
 
 A batch goes through ``transforms``, functions ``(features, label, rng) -> (features, label)`` on numpy arrays (``features`` a dict; the last one may
 return the model's inputs and targets instead, as a ``pack`` function does). ``rng`` is a generator seeded by (seed, epoch, batch): what a transform
@@ -26,22 +25,25 @@ def particle_codes(features, label, rng):
     return {**features, "particle": np.asarray(label).reshape(-1).astype(np.int32)}, label
 
 
+def roll_rows(features, rows, shifts):
+    """Roll the pixels of the ``rows`` of a batch by their ``shifts`` (out[p] = in[p - shift]): the waveform, the pedestal and the per-pixel maps together.
+    One np.roll per row and array (two block copies): a gather with an index of the size of the waveforms was several times slower (2.6 ms against
+    0.35 ms for a batch of 64). The batch is written in place (it is a fresh copy)."""
+    per_pixel = [(features[key], 0) for key in ("pedestal", "true_image", "peak_time", "true_signal") if key in features]      # (B, P) or (B, P, S): pixels on axis 0 of a row
+    arrays = [(features["waveform"], 1)] + per_pixel                                                                             # (B, C, P, S): pixels on axis 1 of a row
+    for row, shift in zip(np.asarray(rows).tolist(), np.asarray(shifts).tolist()):
+        if shift:
+            for array, axis in arrays:
+                array[row] = np.roll(array[row], shift, axis=axis)
+    return features
+
+
 def nsb_roll(features, label, rng):
     """Give each NSB row its own random circular shift of the pixels: the waveform, the pedestal and the per-pixel maps together. The other rows are left as they are."""
     rows = np.flatnonzero(np.asarray(label).reshape(-1) == 0)
     if rows.size == 0:
         return features, label
-    n_pix = features["waveform"].shape[2]
-    shifts = rng.integers(0, n_pix, size=rows.size)
-    # out[p] = in[p - shift], one np.roll per row and array (two block copies): a gather with an index of the size of the waveforms was several times slower (2.6 ms against 0.35 ms for a batch of 64).
-    # The batch is a fresh copy, written in place.
-    per_pixel = [(features[key], 0) for key in ("pedestal", "true_image", "peak_time", "true_signal") if key in features]      # (B, P) or (B, P, S): pixels on axis 0 of a row
-    arrays = [(features["waveform"], 1)] + per_pixel                                                                             # (B, C, P, S): pixels on axis 1 of a row
-    for row, shift in zip(rows.tolist(), shifts.tolist()):
-        if shift:
-            for array, axis in arrays:
-                array[row] = np.roll(array[row], shift, axis=axis)
-    return features, label
+    return roll_rows(features, rows, rng.integers(0, features["waveform"].shape[2], size=rows.size)), label
 
 
 class NumpyBatches(keras.utils.PyDataset):
@@ -59,9 +61,10 @@ class NumpyBatches(keras.utils.PyDataset):
         self.batch_size, self.shuffle, self.seed = int(batch_size), bool(shuffle), int(seed)
         self.transforms, self.drop_remainder = tuple(transforms), bool(drop_remainder)
         self.n_events = int(len(self.labels))
-        if self.n_events < self.batch_size:
+        if self.drop_remainder and self.n_events < self.batch_size:
             raise ValueError(f"{self.n_events} event(s) do not fill one batch of {self.batch_size}")
         self.epoch = 0
+        self._used = False                                   # a batch of the current epoch was read (see on_epoch_end)
         self._order: Optional[np.ndarray] = None
         self._draw_order()
 
@@ -72,13 +75,17 @@ class NumpyBatches(keras.utils.PyDataset):
         return self.n_events // self.batch_size if self.drop_remainder else -(-self.n_events // self.batch_size)
 
     def on_epoch_end(self):
-        if self.shuffle:
+        # Keras calls this twice between two epochs (at the end of an epoch, and again when it resets its iterator, AFTER it has read the number of batches
+        # of the next one): the next epoch is drawn once, at the first call after a batch was read.
+        if self.shuffle and self._used:
             self.epoch += 1
+            self._used = False
             self._draw_order()
 
     def __getitem__(self, index):
         if not 0 <= index < len(self):
             raise IndexError(index)
+        self._used = True
         start = index * self.batch_size
         if self._order is None:
             rows = slice(start, min(start + self.batch_size, self.n_events))
@@ -91,6 +98,273 @@ class NumpyBatches(keras.utils.PyDataset):
         for transform in self.transforms:
             out = transform(*out, rng)
         return out
+
+
+class SelectedBatches(NumpyBatches):
+    """The batches of a split whose events are SELECTED (a gate, an upstream trigger the window is aligned on): only the events that pass are in the batches.
+
+    ``select(waveform (n, P, T), pedestal (n, P), label (n,)) -> (passed (n,) bool, start (n,) or None, t_trig (n,) or None, length or None)`` is run over the
+    whole split, 1024 events at a time, when the batches of an epoch are prepared: the number of batches of the epoch is then known (Keras reads it at
+    every epoch). ``roll``: each NSB event first gets a random pixel shift, drawn per event for the epoch, and it is that rolled event the selection sees
+    and the batch holds (so the selection is done again at every epoch of a training; a validation, or a split without roll, is selected once).
+    With a ``start`` the waveform (and the true signal) of a batch is cut to ``length`` samples from it, and ``window_start`` / ``t_trig`` are added.
+    ``full`` (default): only full batches."""
+
+    CHUNK = 1024
+
+    def __init__(self, features, labels, batch_size, *, select, roll=False, shuffle=False, seed=1337, transforms=(), full=True, **kwargs):
+        self._select, self._roll = select, bool(roll)
+        self._selection = None                              # (passed, start, t_trig, length) of the epoch it was computed for
+        super().__init__(features, labels, batch_size, shuffle=shuffle, seed=seed, transforms=transforms, drop_remainder=full, **kwargs)
+
+    def _draw_order(self):
+        n = len(self.labels)
+        if self._roll:
+            draw = np.random.default_rng([self.seed, self.epoch, 1])
+            self._shifts = np.where(self.labels.reshape(-1) == 0, draw.integers(0, self.features["waveform"].shape[2], size=n), 0)
+        else:
+            self._shifts = None
+        if self._selection is None or (self._roll and self.shuffle):
+            passed = np.zeros(n, dtype=bool)
+            start, t_trig, length = None, None, None
+            for first in range(0, n, self.CHUNK):
+                rows = np.arange(first, min(first + self.CHUNK, n))
+                chunk = {key: self.features[key][rows] for key in ("waveform", "pedestal")}            # a copy (an array index)
+                if self._shifts is not None:
+                    roll_rows(chunk, np.arange(len(rows)), self._shifts[rows])
+                ok, chunk_start, chunk_trig, chunk_length = self._select(chunk["waveform"][:, 0], chunk["pedestal"], self.labels[rows].reshape(-1))
+                passed[rows] = ok
+                if chunk_start is not None:
+                    if start is None:
+                        start, t_trig, length = np.full(n, -1, dtype=np.int64), np.full(n, -1, dtype=np.int64), chunk_length
+                    start[rows], t_trig[rows] = chunk_start, chunk_trig
+                    length = chunk_length if length is None else length
+            self._selection = (passed, start, t_trig, length)
+        survivors = np.flatnonzero(self._selection[0])
+        self.n_selected = int(survivors.size)
+        self._order = np.random.default_rng([self.seed, self.epoch]).permutation(survivors) if self.shuffle else survivors
+
+    def __len__(self):
+        return len(self._order) // self.batch_size if self.drop_remainder else -(-len(self._order) // self.batch_size)
+
+    def __getitem__(self, index):
+        if not 0 <= index < len(self):
+            raise IndexError(index)
+        self._used = True
+        first = index * self.batch_size
+        rows = np.sort(self._order[first:first + self.batch_size])
+        features = {key: value[rows] for key, value in self.features.items()}
+        if self._shifts is not None:
+            roll_rows(features, np.arange(len(rows)), self._shifts[rows])
+        _, start, t_trig, length = self._selection
+        if start is not None:
+            from triggerkit.cascade import _crop
+
+            if length is not None and length != features["waveform"].shape[-1]:
+                features["waveform"] = _crop(features["waveform"][:, 0], start[rows], length)[:, None]
+                if "true_signal" in features:
+                    features["true_signal"] = _crop(features["true_signal"], start[rows], length)
+            features["t_trig"], features["window_start"] = t_trig[rows].copy(), start[rows].copy()
+        out = features, self.labels[rows].copy()
+        rng = np.random.default_rng([self.seed, self.epoch, index])
+        for transform in self.transforms:
+            out = transform(*out, rng)
+        return out
+
+
+class StreamBatches(keras.utils.PyDataset):
+    """The batches of a split read from the files as the training goes (``load_ram=False``): nothing is kept in memory but the batches being read.
+
+    ``reader.numpy_batches()`` gives the events of a pass (its own shuffle buffer, caps and NSB roll); with ``select`` (a gate, an upstream trigger, see
+    :class:`SelectedBatches`) only the events that pass are kept, and the batches are filled again to ``batch_size``. ``full``: only full batches.
+
+    Keras needs the number of batches of an epoch before it starts: the split is read ONCE when the object is built, only to count them (for a training of
+    N epochs, the files are read N + 1 times). An epoch then serves exactly that number of batches of a new pass: if a pass gives fewer (a rolled NSB a gate
+    keeps less of, a file that fails), the next pass goes on filling the epoch; if it gives more, the rest of the pass is not read. The batches come in the
+    order of the stream, whatever index Keras asks for (it asks for each index once per epoch).
+    """
+
+    def __init__(self, reader, batch_size, *, select=None, full=True, transforms=(), prefetch=8, **kwargs):
+        super().__init__(**kwargs)
+        import threading
+
+        self.reader, self.batch_size, self.select, self.full = reader, int(batch_size), select, bool(full)
+        self.transforms, self.prefetch = tuple(transforms), int(prefetch)
+        self.epoch, self._lock, self._stream, self._served = 0, threading.Lock(), None, 0
+        self.n_batches = sum(1 for _ in self._one_pass())              # the counting pass
+        if self.n_batches == 0:
+            raise ValueError("the stream gives no batch (no event passes, or fewer events than one batch)")
+
+    def _one_pass(self):
+        """The batches of one pass over the files, before the transforms."""
+        from triggerkit.FileIO.FileOpenerCTAO import prefetch_batches
+
+        rebatch = self.select is not None
+        held, held_labels, n_held = [], [], 0
+        batches = prefetch_batches(self.reader.numpy_batches(), self.prefetch)
+        try:
+            for features, labels in batches:
+                labels = np.asarray(labels)
+                if self.select is not None:
+                    passed, start, t_trig, length = self.select(features["waveform"][:, 0], features["pedestal"], labels.reshape(-1))
+                    features = {key: value[passed] for key, value in features.items()}
+                    labels = labels[passed]
+                    if start is not None:
+                        from triggerkit.cascade import _crop
+
+                        if length is not None and len(labels) and length != features["waveform"].shape[-1]:
+                            features["waveform"] = _crop(features["waveform"][:, 0], start[passed], length)[:, None]
+                            if "true_signal" in features:
+                                features["true_signal"] = _crop(features["true_signal"], start[passed], length)
+                        elif length is not None and not len(labels):
+                            features["waveform"] = features["waveform"][..., :length]
+                            if "true_signal" in features:
+                                features["true_signal"] = features["true_signal"][..., :length]
+                        features["t_trig"], features["window_start"] = t_trig[passed], start[passed]
+                if not rebatch:
+                    if len(labels) == self.batch_size or (not self.full and len(labels)):
+                        yield features, labels
+                    continue
+                if len(labels):
+                    held.append(features); held_labels.append(labels); n_held += len(labels)
+                while n_held >= self.batch_size:
+                    merged = {key: np.concatenate([f[key] for f in held]) for key in held[0]}
+                    merged_labels = np.concatenate(held_labels)
+                    yield {key: value[:self.batch_size] for key, value in merged.items()}, merged_labels[:self.batch_size]
+                    held, held_labels = [{key: value[self.batch_size:] for key, value in merged.items()}], [merged_labels[self.batch_size:]]
+                    n_held -= self.batch_size
+            if rebatch and n_held and not self.full:
+                yield {key: np.concatenate([f[key] for f in held]) for key in held[0]}, np.concatenate(held_labels)
+        finally:
+            batches.close()
+
+    def __len__(self):
+        return self.n_batches
+
+    def on_epoch_begin(self):
+        with self._lock:                                               # a new epoch is a new pass: what is left of the previous one is not read
+            if self._stream is not None and self._served:
+                self._stream.close()
+                self._stream, self._served = None, 0
+                self.epoch += 1
+
+    def __getitem__(self, index):
+        if not 0 <= index < self.n_batches:
+            raise IndexError(index)
+        with self._lock:
+            for _ in range(2):
+                if self._stream is None:
+                    self._stream = self._one_pass()
+                try:
+                    out = next(self._stream)
+                    break
+                except StopIteration:                                  # the pass gave fewer batches than the counted one: the next pass goes on
+                    self._stream = None
+            else:
+                raise RuntimeError("the stream gave no batch in a whole pass")
+            self._served += 1
+            position = self._served
+        rng = np.random.default_rng([int(self.reader.cfg.seed), self.epoch, position])
+        for transform in self.transforms:
+            out = transform(*out, rng)
+        return out
+
+
+class SampleBatches(keras.utils.PyDataset):
+    """Batches of the samples ``(features dict, target)`` a generator function gives one at a time (a set too large for the memory): ``samples()`` is called
+    for every pass. ``shuffle_buffer``: the samples are shuffled in a buffer of that size, a new draw at every pass. The last batch can be short.
+
+    The samples are read ONCE when the object is built, only to count the batches (Keras needs their number); an epoch then serves the batches of a new
+    pass, in the order of the stream whatever index Keras asks for. ``ValueError`` if the generator gives nothing."""
+
+    def __init__(self, samples, batch_size, *, shuffle_buffer=0, seed=1337, transforms=(), **kwargs):
+        super().__init__(**kwargs)
+        import threading
+
+        self.samples, self.batch_size, self.shuffle_buffer, self.seed = samples, int(batch_size), int(shuffle_buffer), int(seed)
+        self.transforms = tuple(transforms)
+        self.epoch, self._lock, self._stream, self._served = 0, threading.Lock(), None, 0
+        self.n_samples = sum(1 for _ in samples())                        # the counting pass
+        if self.n_samples == 0:
+            raise ValueError("the generator gives no sample")
+
+    def __len__(self):
+        return -(-self.n_samples // self.batch_size)
+
+    def _one_pass(self):
+        draw, buffer, rows = np.random.default_rng([self.seed, self.epoch]), [], []
+
+        def emit(items):
+            return {key: np.stack([f[key] for f, _ in items]) for key in items[0][0]}, np.stack([np.asarray(t) for _, t in items])
+
+        def ordered():
+            if not self.shuffle_buffer:
+                yield from self.samples()
+                return
+            for item in self.samples():
+                if len(buffer) < self.shuffle_buffer:
+                    buffer.append(item)
+                    continue
+                k = int(draw.integers(len(buffer)))
+                out, buffer[k] = buffer[k], item
+                yield out
+            draw.shuffle(buffer)
+            yield from buffer
+
+        for item in ordered():
+            rows.append(item)
+            if len(rows) == self.batch_size:
+                yield emit(rows)
+                rows = []
+        if rows:
+            yield emit(rows)
+
+    def on_epoch_begin(self):
+        with self._lock:
+            if self._stream is not None and self._served:
+                self._stream.close()
+                self._stream, self._served = None, 0
+                self.epoch += 1
+
+    def __getitem__(self, index):
+        if not 0 <= index < len(self):
+            raise IndexError(index)
+        with self._lock:
+            if self._stream is None:
+                self._stream = self._one_pass()
+            out = next(self._stream)
+            self._served += 1
+            position = self._served
+        rng = np.random.default_rng([self.seed, self.epoch, position])
+        for transform in self.transforms:
+            out = transform(*out, rng)
+        return out
+
+
+def _selector(dataset):
+    """``select`` of :class:`SelectedBatches` for a :class:`TriggerDataset`: its gates (on the whole datacube), then its window plans (the cut, or the alignment
+    on the upstream trigger, which refuses what that trigger does not fire on)."""
+    from triggerkit.data.simulation import PARTICLES
+
+    names = {code: name for name, code in PARTICLES.items()}
+    plans = dataset._plans
+
+    def select(waveform, pedestal, label):
+        n = len(label)
+        passed = (dataset.gate_mask(waveform.astype(np.uint16), pedestal.astype(np.int32)) if dataset.gated_by else np.ones(n, dtype=bool))
+        if plans is None:
+            return passed, None, None, None
+        start, t_trig, length = np.full(n, -1, dtype=np.int64), np.full(n, -1, dtype=np.int64), None
+        for code in np.unique(label[passed]):
+            rows = np.flatnonzero(passed & (label == code))
+            result = plans[names[int(code)]].apply(waveform[rows], pedestal[rows])
+            ok = np.asarray(result["passed"], dtype=bool)
+            start[rows[ok]], t_trig[rows[ok]] = np.asarray(result["start"])[ok], np.asarray(result["t_trig"])[ok]
+            passed[rows[~ok]] = False
+            length = int(np.asarray(result["wf"]).shape[-1])
+        return passed, start, t_trig, length
+
+    return select
 
 
 def binary_label(negative_weights, positive_types):
@@ -204,21 +478,9 @@ def true_signal_float32(features, label, rng):
     return {**features, "true_signal": features["true_signal"].astype(np.float32)}, label
 
 
-def _refuse_unsupported(dataset):
-    reasons = []
-    if not dataset.load_ram:
-        reasons.append("load_ram=False (a streamed split)")
-    if dataset.gated_by:
-        reasons.append("gated_by")
-    if dataset._plans is not None and dataset._drops_events(dataset._plans):
-        reasons.append("a window aligned on a trigger")
-    if reasons:
-        raise NotImplementedError("triggerkit.data.keras_dataset (exploratory) does not cover: " + ", ".join(reasons))
-
-
-def _transforms(dataset, training, pack):
-    """The steps of ``TriggerDataset._dataset`` after the reader, in its order, as numpy transforms."""
-    steps = [nsb_roll] if dataset.nsb_roll else []                          # the reader's own step in the tf.data path: before everything else
+def _transforms(dataset, training, pack, roll=True):
+    """The steps of ``TriggerDataset._dataset`` after the reader, in its order, as numpy transforms. ``roll=False``: the NSB roll is done before (a selection)."""
+    steps = [nsb_roll] if dataset.nsb_roll and roll else []                 # the reader's own step in the tf.data path: before everything else
     if "true_signal" in dataset.targets:
         steps.append(true_signal_float32)
     steps.append(particle_codes)                                             # the codes of the reader's labels, before they become binary
@@ -241,7 +503,6 @@ def train_val_batches(dataset, *, pack: Optional[Transform] = None, **kwargs) ->
     The random draws (the order of an epoch, the NSB rolls, the rotations) are numpy's, not TensorFlow's: the same statistics as the ``tf.data`` path, not the
     same numbers. The training is shuffled over the WHOLE split at every epoch (the ``tf.data`` path shuffles in a buffer of 10 000 events).
     """
-    _refuse_unsupported(dataset)
     train_files, val_files = dataset.split_files()
     extra = dataset.split_extra_files()
     out = []
@@ -251,15 +512,82 @@ def train_val_batches(dataset, *, pack: Optional[Transform] = None, **kwargs) ->
             out.append(None)
             continue
         extra_files = {p: split[0 if training else 1] for p, split in extra.items()}
-        reader, _ = dataset._reader(files, training=training, extra_files=extra_files)
+        reader, static = dataset._reader(files, training=training, extra_files=extra_files)
+        selected = bool(dataset.gated_by) or (dataset._plans is not None and not static)
+        split_files = {"gamma": list(files), "nsb": list(reader.nsb_files), **{p: list(f) for p, f in extra_files.items()}}
+        if not dataset.load_ram:
+            # a streamed split: the reader shuffles (its buffer), rolls the NSB and casts the true signal itself; the events are counted once (see StreamBatches)
+            steps = [t for t in _transforms(dataset, training, pack, roll=False) if t is not true_signal_float32]
+            out.append(StreamBatches(reader, dataset.batch_size, select=_selector(dataset) if selected else None,
+                                     full=selected or dataset._plans is not None, transforms=steps, **kwargs))
+            dataset._splits["train" if training else "val"] = {"files": split_files, "ds": None, "in_ram": False}
+            continue
         features, labels = reader.ram_arrays()
         seed = dataset.seed if training else dataset.seed + 2905                      # the roll seeds of TriggerDataset._config
-        # TriggerDataset keeps only the full batches when it cuts a window (_full_batches); without a window its last batch can be short
-        common = dict(shuffle=training, seed=seed, drop_remainder=dataset._plans is not None)
-        out.append(NumpyBatches(features, labels, dataset.batch_size, transforms=_transforms(dataset, training, pack), **common, **kwargs))
+        if selected:
+            # events are selected (a gate, an upstream trigger): the batches of an epoch are known once the selection of the epoch is done
+            make = lambda pack_: SelectedBatches(features, labels, dataset.batch_size, select=_selector(dataset), roll=dataset.nsb_roll, shuffle=training, seed=seed,
+                                                 transforms=_transforms(dataset, training, pack_, roll=False), **({} if pack_ is None else kwargs))
+        else:
+            # TriggerDataset keeps only the full batches when it cuts a window (_full_batches); without a window its last batch can be short
+            make = lambda pack_: NumpyBatches(features, labels, dataset.batch_size, shuffle=training, seed=seed, drop_remainder=dataset._plans is not None,
+                                              transforms=_transforms(dataset, training, pack_), **({} if pack_ is None else kwargs))
+        out.append(make(pack))
         # what the split holds, for TriggerDataset.summary(): the same batches before ``pack`` (the same arrays, not a copy)
-        dataset._splits["train" if training else "val"] = {
-            "files": {"gamma": list(files), "nsb": list(reader.nsb_files), **{p: list(f) for p, f in extra_files.items()}},
-            "ds": NumpyBatches(features, labels, dataset.batch_size, transforms=_transforms(dataset, training, None), **common), "in_ram": True}
+        dataset._splits["train" if training else "val"] = {"files": split_files, "ds": make(None), "in_ram": True}
     print(dataset.summary(), flush=True)
     return out[0], out[1]
+
+
+def first_batches(dataset, n):
+    """The first ``n`` batches of a loader, whatever it is: a numpy loader of this module (indexed), or anything with ``take(n)`` (a ``tf.data`` dataset)."""
+    if hasattr(dataset, "take"):
+        return dataset.take(n)
+    return (dataset[i] for i in range(min(len(dataset), int(n))))
+
+
+def watch_batches(dataset, *, pack: Optional[Transform] = None, **kwargs) -> Dict[str, Any]:
+    """``{name: batches}`` of the watched sources of a :class:`~triggerkit.data.dataset.TriggerDataset` (``watch=``), without ``tf.data``: ``(features, label)``
+    batches with ``features["particle"]`` = the type code, read like the validation gammas (no shuffling, no NSB, no roll), brought to their window like the
+    training sources (an upstream trigger drops what it does not fire on). The last batch can be short. ``pack`` is applied last. What
+    ``TriggerDataset.watch_datasets()`` gives as ``tf.data``."""
+    from triggerkit.data.simulation import PARTICLES
+    from triggerkit.FileIO.FileOpenerCTAO import SimTelTFDataset
+
+    out = {}
+    real_noise = dataset._real_noise()
+    if real_noise is not None and dataset.watch:
+        dataset._check_real_noise(real_noise)
+    for item in dataset.watch:
+        files = dataset._watch_files(item.particle)
+        if real_noise is not None:
+            dataset._check_files(files, true_signal="true_signal_r0" if real_noise.signal == "true-signal" else None, raw=real_noise.signal == "r0",
+                                 level=dataset.waveform_level)
+        config = dataset._config(training=False)
+        config.max_gamma_samples_total = dataset.watch_max
+        reader = SimTelTFDataset(gamma_files=files, nsb_files=[], opener_cls=dataset.opener_cls, config=config)
+        code = PARTICLES[item.particle]
+
+        def to_particle(features, label, rng, code=code):
+            return {**features, "particle": np.full(len(np.asarray(label).reshape(-1)), code, dtype=np.int32)}, label
+
+        plans = dataset._watch_plans.get(item.label)
+        plan = None if plans is None else plans[item.particle]
+
+        def select(waveform, pedestal, label, plan=plan):
+            result = plan.apply(waveform, pedestal)
+            ok = np.asarray(result["passed"], dtype=bool)
+            start, t_trig = np.full(len(label), -1, dtype=np.int64), np.full(len(label), -1, dtype=np.int64)
+            start[ok], t_trig[ok] = np.asarray(result["start"])[ok], np.asarray(result["t_trig"])[ok]
+            return ok, start, t_trig, int(np.asarray(result["wf"]).shape[-1])
+
+        steps = ([true_signal_float32] if "true_signal" in dataset.targets and dataset.load_ram else []) + [to_particle] + ([pack] if pack is not None else [])
+        if not dataset.load_ram:
+            out[item.label] = StreamBatches(reader, dataset.batch_size, select=None if plan is None else select, full=False, transforms=steps, **kwargs)
+            continue
+        features, labels = reader.ram_arrays()
+        if plan is None:
+            out[item.label] = NumpyBatches(features, labels, dataset.batch_size, transforms=steps, drop_remainder=False, **kwargs)
+        else:
+            out[item.label] = SelectedBatches(features, labels, dataset.batch_size, select=select, transforms=steps, full=False, **kwargs)
+    return out

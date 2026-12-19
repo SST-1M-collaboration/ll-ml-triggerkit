@@ -1,14 +1,50 @@
-import tensorflow as tf
+import keras
+import numpy as np
+from keras import ops
 
 
-class GradNormLogger(tf.keras.callbacks.Callback):
+def _gradients(model, x_batch, y_batch):
+    """The gradients of the model's loss on one batch with respect to its trainable variables, under the backend in use (``None`` for a variable the loss does
+    not depend on). Keras has no backend-neutral gradient: each backend has its own way."""
+    backend = keras.backend.backend()
+    variables = model.trainable_variables
+
+    def loss_of(x, y):
+        y_pred = model(x, training=True)
+        return model.compute_loss(x=x, y=y, y_pred=y_pred, training=True)
+
+    if backend == "tensorflow":
+        import tensorflow as tf
+
+        with tf.GradientTape() as tape:
+            loss = loss_of(x_batch, y_batch)
+        return tape.gradient(loss, variables)
+    if backend == "torch":
+        model.zero_grad()
+        loss_of(x_batch, y_batch).backward()
+        gradients = [None if v.value.grad is None else v.value.grad.detach().clone() for v in variables]
+        model.zero_grad()
+        return gradients
+    if backend == "jax":
+        import jax
+
+        others = [(v, v.value) for v in model.non_trainable_variables]
+
+        def loss_for(values):
+            with keras.StatelessScope(state_mapping=list(zip(variables, values)) + others):
+                return loss_of(x_batch, y_batch)
+
+        return jax.grad(loss_for)([v.value for v in variables])
+    raise NotImplementedError(f"GradNormLogger has no gradient for the {backend} backend")
+
+
+class GradNormLogger(keras.callbacks.Callback):
     """Print gradient-norm statistics on a few batches at the end of each epoch.
 
-    The iterator over ``sample_ds`` is created lazily at the first epoch end (and
-    released in ``on_train_end``): building it in ``__init__`` started the
-    dataset's background readers before training even began, in parallel with
-    the training pipeline, and never stopped them. When ``sample_ds`` is
-    exhausted it is simply restarted at the next epoch.
+    ``sample_ds`` is any iterable of ``(inputs, targets)`` batches. Its iterator is created lazily at the first epoch end (and released in ``on_train_end``):
+    building it in ``__init__`` started the dataset's background readers before training even began, in parallel with the training pipeline, and never
+    stopped them. When ``sample_ds`` is exhausted it is simply restarted at the next epoch. The gradients are computed under the backend in use
+    (TensorFlow, PyTorch or JAX).
     """
 
     def __init__(self, sample_ds, steps=2, verbose=1):
@@ -31,19 +67,8 @@ class GradNormLogger(tf.keras.callbacks.Callback):
             except StopIteration:
                 self._it = None   # restart from the beginning next epoch
                 break
-            with tf.GradientTape() as tape:
-                y_pred = self.model(x_batch, training=True)
-                if hasattr(self.model, "compute_loss"):          # Keras 3 (compiled_loss is deprecated)
-                    loss = self.model.compute_loss(x=x_batch, y=y_batch, y_pred=y_pred, training=True)
-                else:
-                    loss = self.model.compiled_loss(y_batch, y_pred)
-            grads = tape.gradient(loss, self.model.trainable_variables)
-            batch_norms = [tf.norm(g) for g in grads if g is not None]
-            norms.extend(batch_norms)
+            for gradient in _gradients(self.model, x_batch, y_batch):
+                if gradient is not None:
+                    norms.append(float(np.asarray(ops.convert_to_numpy(ops.sqrt(ops.sum(ops.square(gradient)))))))
         if norms and self.verbose:
-            norms_tensor = tf.stack(norms)
-            print(
-                f"[grad] mean={tf.reduce_mean(norms_tensor):.3f} "
-                f"std={tf.math.reduce_std(norms_tensor):.3f} "
-                f"max={tf.reduce_max(norms_tensor):.3f}"
-            )
+            print(f"[grad] mean={np.mean(norms):.3f} std={np.std(norms):.3f} max={np.max(norms):.3f}")

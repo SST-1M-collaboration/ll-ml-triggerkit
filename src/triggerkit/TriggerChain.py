@@ -11,7 +11,6 @@ import builtins
 from ctapipe.visualization import CameraDisplay
 from ctapipe.instrument import CameraGeometry
 
-import tensorflow as tf
 import keras
 from keras import ops as keras_ops
 
@@ -32,7 +31,7 @@ from triggerkit.Stages.OrMerge import OrMerge
 from triggerkit.Stages.FADC import FADC, FADCList
 from triggerkit.FileIO.paths import normalize_files
 from triggerkit.Helper.history import load_history, load_legacy_npy_history, save_history
-from triggerkit.FileIO.FileOpenerCTAO import FileOpenerCTAO, AsyncFileOpenerProcess, SimTelTFDataset, SimTelTFDatasetConfig, iterate_batches, prefetch_batches
+from triggerkit.FileIO.FileOpenerCTAO import FileOpenerCTAO, AsyncFileOpenerProcess, SimTelTFDataset, SimTelTFDatasetConfig, prefetch_batches
 
 from triggerkit.Loss.RateConstrainedBCE import RateConstrainedBCE
 
@@ -51,6 +50,16 @@ from triggerkit.Statistics.H5StatsWriter import (
 from triggerkit.Statistics.metrics import roc_auc_mann_whitney, pick_threshold_from_scores
 
 from triggerkit.Helper.Quantize import FixedPointConstraint
+
+
+class _FirstBatches:
+    """The first ``n`` batches of an indexable loader, as an iterable that can be iterated again (what ``dataset.take(n)`` was for GradNormLogger)."""
+
+    def __init__(self, batches, n):
+        self.batches, self.n = batches, int(n)
+
+    def __iter__(self):
+        return (self.batches[i] for i in range(min(len(self.batches), self.n)))
 
 
 class _PlainFold:
@@ -725,7 +734,6 @@ class TriggerChain:
 
     callbacks.append(_GracefulStopCallback())
 
-    # train_ds / val_ds already come from the TriggerDataset above (val_ds may be None).
     # Match dataset inputs to model signature (waveform only vs waveform+pedestal)
     expects_baseline = True
     try:
@@ -736,27 +744,9 @@ class TriggerChain:
         print("Model expects 1 input; using waveform only (ignoring pedestal).")
 
 
-    def pack(features, label):
-        wf  = features["waveform"]
-        ped = features["pedestal"]
-
-        # Match model dtypes (optional but recommended)
-        wf  = tf.cast(wf, tf.uint16)
-        ped = tf.cast(ped, tf.int32)
-
-        # Force exactly the ranks/shapes the model expects
-        wf  = self._reshape_waveform(wf)  # -> (B,1296,50)
-        ped = tf.reshape(ped, (-1, self.num_pixels))                   # -> (B,1296)
-
-        # with TriggerDataset(npe_weighting=...) the label is the (B, 4) npe_channels (label, weights, zone flag), read by a weighted loss/metric
-        if "npe_channels" in features:
-            label = features["npe_channels"]
-        if expects_baseline:
-            return (wf, ped), label
-        return wf, label
-
     def pack_numpy(features, label, rng):
-        """``pack`` on a numpy batch (the loader of the other backends)."""
+        """A numpy batch of the loader as the model wants it: the waveform (and the pedestal) with the model's types and shapes, and the label (the (B, 4)
+        npe_channels with TriggerDataset(npe_weighting=...): label, weights, zone flag, read by a weighted loss/metric)."""
         wf = self._reshape_waveform(np.asarray(features["waveform"], dtype=np.uint16))
         ped = np.asarray(features["pedestal"], dtype=np.int32).reshape(-1, self.num_pixels)
         if "npe_channels" in features:
@@ -764,21 +754,13 @@ class TriggerChain:
         return ((wf, ped) if expects_baseline else wf), label
 
     print("Loading training and validation datasets into memory...")
-    # The numpy loader (a keras.utils.PyDataset), under every backend: nothing here needs TensorFlow. It reads the split into RAM; the cases it does not cover yet
-    # (a streamed split, a gate, a window aligned on a trigger) still go through the tf.data pipeline below, which needs the TensorFlow backend.
+    # The numpy loader (a keras.utils.PyDataset), under every backend: nothing here needs TensorFlow or tf.data.
     from triggerkit.data.keras_dataset import train_val_batches
 
-    try:
-        train_ds_waveform, val_ds_waveform = train_val_batches(dataset, pack=pack_numpy)
-    except NotImplementedError as not_covered:
-        if keras.backend.backend() != "tensorflow":
-            raise
-        print(f"{not_covered}: the tf.data pipeline is used (TensorFlow only).")
-        train_ds, val_ds = dataset.train_val_datasets()
-        train_ds_waveform = train_ds.map(pack, num_parallel_calls=tf.data.AUTOTUNE)
-        val_ds_waveform = (
-            val_ds.map(pack, num_parallel_calls=tf.data.AUTOTUNE) if val_ds is not None else None
-        )
+    train_ds_waveform, val_ds_waveform = train_val_batches(dataset, pack=pack_numpy)
+    # the gradient norms of a few batches at the end of each epoch (not for a streamed split: reading its batches here would take them from the training)
+    if hasattr(train_ds_waveform, "features"):
+        callbacks.append(GradNormLogger(sample_ds=_FirstBatches(train_ds_waveform, 1000), verbose=verbose))
     print("Datasets loaded.")
     # print the size of each dataset and distribution of labels
     def print_dataset_info(ds, name):
@@ -809,7 +791,6 @@ class TriggerChain:
     # Register signal handler for graceful stop.
     signal.signal(signal.SIGINT, _request_stop)
     try:
-        # with tf.device(f"/GPU:{use_gpu}" if use_gpu is not None else "/CPU:0"):
         history = self.model.fit(
             train_ds_waveform,
             validation_data=val_ds_waveform,
@@ -1048,11 +1029,8 @@ class TriggerChain:
         return wf_arr, ped_arr, y_arr
 
     def _build_dataset(gamma_files, nsb_files, max_gamma_samples, max_nsb_samples, n_pe_min, n_pe_max, shuffle, allow_empty=False):
-        feat_spec = {
-            "waveform": tf.TensorSpec(shape=(self.num_pixels, self.num_samples), dtype=tf.uint16),
-            "pedestal": tf.TensorSpec(shape=(self.num_pixels,), dtype=tf.int32),
-        }
-        label_spec = tf.TensorSpec(shape=(self.num_pixels,), dtype=tf.float32)
+        """The batches of the samples, numpy only (a keras.utils.PyDataset): read into RAM (``load_ram``) or from the files as the training goes."""
+        from triggerkit.data.keras_dataset import NumpyBatches, SampleBatches
 
         if load_ram:
             parts = []
@@ -1070,28 +1048,28 @@ class TriggerChain:
                     return None
                 raise ValueError("No samples loaded for autoencoder training. Check input files or filters.")
 
-            wf_all = np.concatenate([p[0] for p in parts], axis=0)
-            ped_all = np.concatenate([p[1] for p in parts], axis=0)
-            y_all = np.concatenate([p[2] for p in parts], axis=0)
+            features = {"waveform": np.concatenate([p[0] for p in parts], axis=0), "pedestal": np.concatenate([p[1] for p in parts], axis=0)}
+            targets = np.concatenate([p[2] for p in parts], axis=0)
+            # shuffled over the whole set at every epoch (it was a buffer of 10 000 samples); the last batch can be short
+            return NumpyBatches(features, targets, min(batch_size, len(targets)), shuffle=shuffle, transforms=[pack], drop_remainder=False)
 
-            ds = tf.data.Dataset.from_tensor_slices(({"waveform": wf_all, "pedestal": ped_all}, y_all))
-        else:
-            if not gamma_files and not nsb_files:
-                if allow_empty:
-                    return None
-                raise ValueError("No input files provided for autoencoder training.")
-            def gen():
-                for item in _iter_samples(gamma_files, 1, max_gamma_samples, n_pe_min, n_pe_max):
-                    yield item
-                for item in _iter_samples(nsb_files, 0, max_nsb_samples, None, None):
-                    yield item
-            ds = tf.data.Dataset.from_generator(gen, output_signature=(feat_spec, label_spec))
+        if not gamma_files and not nsb_files:
+            if allow_empty:
+                return None
+            raise ValueError("No input files provided for autoencoder training.")
 
-        if shuffle:
-            ds = ds.shuffle(10_000, reshuffle_each_iteration=True)
+        def gen():
+            for item in _iter_samples(gamma_files, 1, max_gamma_samples, n_pe_min, n_pe_max):
+                yield item
+            for item in _iter_samples(nsb_files, 0, max_nsb_samples, None, None):
+                yield item
 
-        ds = ds.batch(batch_size, drop_remainder=False)
-        return ds.prefetch(tf.data.AUTOTUNE)
+        try:
+            return SampleBatches(gen, batch_size, shuffle_buffer=10_000 if shuffle else 0, transforms=[pack])
+        except ValueError:
+            if allow_empty:
+                return None
+            raise
 
     # Match dataset inputs to model signature (waveform only vs waveform+pedestal)
     expects_baseline = True
@@ -1102,13 +1080,11 @@ class TriggerChain:
     if not expects_baseline:
         print("Model expects 1 input; using waveform only (ignoring pedestal).")
 
-    def pack(features, y_true):
-        wf  = tf.cast(features["waveform"], tf.uint16)
-        ped = tf.cast(features["pedestal"], tf.int32)
-
-        wf  = self._reshape_waveform(wf)
-        ped = tf.reshape(ped, (-1, self.num_pixels))
-        y   = tf.reshape(tf.cast(y_true, tf.float32), (-1, self.num_pixels))
+    def pack(features, y_true, rng):
+        """A numpy batch as the model wants it."""
+        wf  = self._reshape_waveform(np.asarray(features["waveform"], dtype=np.uint16))
+        ped = np.asarray(features["pedestal"], dtype=np.int32).reshape(-1, self.num_pixels)
+        y   = np.asarray(y_true, dtype=np.float32).reshape(-1, self.num_pixels)
 
         if expects_baseline:
             return (wf, ped), y
@@ -1124,7 +1100,7 @@ class TriggerChain:
         n_pe_max_train,
         shuffle=True,
         allow_empty=False
-    ).map(pack, num_parallel_calls=tf.data.AUTOTUNE)
+    )
 
     val_ds = _build_dataset(
         gamma_files_val,
@@ -1136,8 +1112,6 @@ class TriggerChain:
         shuffle=False,
         allow_empty=True
     )
-    if val_ds is not None:
-        val_ds = val_ds.map(pack, num_parallel_calls=tf.data.AUTOTUNE)
 
     callbacks = [] if callbacks is None else list(callbacks)
 
