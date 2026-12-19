@@ -1295,7 +1295,7 @@ class StatPlotter:
                 qmap = self._as_mapping(params.get("quantize_step")) or {}
                 conv_q = qmap.get("convolution_accumulator")
                 temp_q = qmap.get("temporal_accumulator")
-                kind = "TDmax" if params.get("neighbor_reduce") == "max" else "TD"      # TDSCAN-max: the max of each ring instead of its sum
+                kind = {"max": "TDmax", "or": "TDor", "msb_or": "TDmsbor"}.get(params.get("neighbor_reduce"), "TD")      # TDSCAN-max / -or: the max / the OR of each ring instead of its sum
                 if conv_q is not None and temp_q is not None:
                     return f"{prefix} {kind} h{tdscan_id_short} [{conv_q}/{temp_q}]"
                 return f"{prefix} {kind} h{tdscan_id_short}"
@@ -1324,8 +1324,8 @@ class StatPlotter:
             st = str(stage).lower()
             if st == "tdscan":
                 parts = [f"eps_xy={params.get('eps_xy')}", f"eps_t={params.get('eps_t')}"]
-                if params.get("neighbor_reduce") == "max":
-                    parts.append("neighbor_reduce=max")
+                if params.get("neighbor_reduce") in ("max", "or", "msb_or"):
+                    parts.append(f"neighbor_reduce={params.get('neighbor_reduce')}")
                 weights = params.get("ring_weights", params.get("kernel_weights"))
                 if weights is not None:
                     try:
@@ -1757,7 +1757,7 @@ class StatPlotter:
                 quantize_step_txt = self._format_quantize_step_label(params.get("quantize_step"))
                 id_txt = f" h{tdscan_id_short}" if tdscan_id_short is not None else ""
                 pad_txt = f" p={self._format_label_value(pad_value)}" if pad_value is not None else ""
-                kind = "tdmax" if params.get("neighbor_reduce") == "max" else "td"
+                kind = {"max": "tdmax", "or": "tdor", "msb_or": "tdmsbor"}.get(params.get("neighbor_reduce"), "td")
                 label += f"{kind} e{eps_xy}/{eps_t}{id_txt}{pad_txt}{quantize_txt}{quantize_step_txt}; "
             elif st == "dbscan":
                 label += f"db eps={params.get('eps'):.2f} min={params.get('min_points')} t={params.get('time_norm'):.2f}; "

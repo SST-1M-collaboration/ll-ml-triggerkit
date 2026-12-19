@@ -51,9 +51,11 @@ class TDSCANBody(TriggerBody):
     ----------
     eps_xy, eps_t, filters, share_neighbors, initializer :
         TDSCAN filter geometry / multi-start / weight init.
-    neighbor_reduce : {"sum", "max"}
+    neighbor_reduce : {"sum", "max", "or", "msb_or"}
         How the patches of a ring enter the score: their sum (the deployed
-        TDSCAN, default) or their max (TDSCAN-max, needs ``share_neighbors``).
+        TDSCAN, default), their max (TDSCAN-max) or the bitwise OR of their
+        codes (TDSCAN-or) or their MSB-select OR ("msb_or"); all but "sum"
+        need ``share_neighbors``.
     edges_range, edges_num_bit, edges_func :
         Optional score-quantizer front-end (built when ``edges_func`` is given
         and the range/bits are non-trivial).

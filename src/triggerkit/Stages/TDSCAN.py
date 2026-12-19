@@ -96,19 +96,36 @@ class TDSCAN(tf.keras.layers.Layer):
     (w[tap, r]: the weight of ring r at that tap, ring 0 = the patch itself):
       - "sum" (default, the deployed TDSCAN):  conv[tap] = sum over the rings r of w[tap, r] * SUM of the patches of ring r
       - "max" (TDSCAN-max):                    conv[tap] = sum over the rings r of w[tap, r] * MAX of the patches of ring r
-    In both, score = sum over the taps of conv[tap]. The max is taken per ring and
-    per time tap, independently (the patch that gives it may change from one tap to
-    the next). A neighbour outside the camera or the window counts as pad_value, as
-    in "sum": it takes part in the max. "max" needs share_neighbors=True (one weight
-    per ring), and its accumulators are derived for 1 + eps_xy terms per tap
-    instead of the K patches of the kernel.
-    With "max", leave convolution_accumulator and temporal_accumulator out of
+      - "or" (TDSCAN-or):                      conv[tap] = sum over the rings r of w[tap, r] * bitwise OR of the patches of ring r
+      - "msb_or" (TDSCAN-msb-or):              conv[tap] = sum over the rings r of w[tap, r] * MSB-select OR of the patches of ring r
+    In all, score = sum over the taps of conv[tap]. The max (or the OR) is taken per
+    ring and per time tap, independently (the patch that gives it may change from one
+    tap to the next). A neighbour outside the camera or the window counts as
+    pad_value, as in "sum": it takes part in the max (or the OR). "max" and "or" need
+    share_neighbors=True (one weight per ring), and their accumulators are derived
+    for 1 + eps_xy terms per tap instead of the K patches of the kernel.
+    "or" works on the bits of the input codes (the score quantizer gives non-negative
+    integers, 4 bits for the deployed TDSCAN): max <= OR <= sum, but the OR is not
+    monotonic (7 | 8 = 15, 8 | 8 = 8). The float path rounds the inputs to integers
+    before the OR; the integer path ORs the input registers (the same for an input
+    format without fractional bits, as UQ4.0). The OR has no gradient: training
+    passes the gradient of the max through it (straight-through). pad_value must be
+    a non-negative integer.
+    "msb_or" (MSB-select OR, an approximation of the max): if at least one patch of
+    the ring has the most significant bit of the code set, the OR of those patches
+    only, else the OR of all (two inputs: the larger one when the MSBs differ, else
+    x | y; 7 and 8 give 8, 4 and 3 give 7). max <= MSB-select OR <= OR. The MSB is
+    the top bit of the input format (bit 3 of UQ4.0; MSB_OR_CODE_BITS = 4 bits when
+    quantize_step does not give the input). Same rounding, straight-through gradient
+    and pad_value rule as "or".
+    With "max", "or" or "msb_or", leave convolution_accumulator and temporal_accumulator out of
     quantize_step (UQ4.0 codes and SQ1.7 weights give SQ6.7 and SQ9.7, lossless) or
     size them for the max: an accumulator is requantized by aligning the most
     significant bits of the registers, so the SQ8.7 / SQ11.7 of the deployed sum,
     2 bits wider than what the max fills, multiply every score by 4.
     """
-    NEIGHBOR_REDUCE = ("sum", "max")
+    NEIGHBOR_REDUCE = ("sum", "max", "or", "msb_or")
+    MSB_OR_CODE_BITS = 4          # "msb_or" without an input format: the 4-bit codes of the score quantizer (MSB = 8)
     _QUANTIZE_STEP_ORDER = (
         "input",
         "ring_weights",
@@ -175,8 +192,10 @@ class TDSCAN(tf.keras.layers.Layer):
 
         if neighbor_reduce not in self.NEIGHBOR_REDUCE:
             raise ValueError(f"neighbor_reduce must be one of {self.NEIGHBOR_REDUCE}, got {neighbor_reduce!r}.")
-        if neighbor_reduce == "max" and not share_neighbors:
-            raise ValueError("neighbor_reduce='max' takes the max of each ring and needs one weight per ring: use share_neighbors=True.")
+        if neighbor_reduce != "sum" and not share_neighbors:
+            raise ValueError(f"neighbor_reduce={neighbor_reduce!r} reduces each ring to one value and needs one weight per ring: use share_neighbors=True.")
+        if neighbor_reduce in ("or", "msb_or") and not (float(pad_value).is_integer() and pad_value >= 0):
+            raise ValueError(f"neighbor_reduce={neighbor_reduce!r} works on the bits of non-negative integer codes: pad_value must be a non-negative integer, got {pad_value!r}.")
         self.neighbor_reduce = neighbor_reduce
 
         # ---- SAFETY: make weight attributes exist even before build() ----
@@ -243,7 +262,7 @@ class TDSCAN(tf.keras.layers.Layer):
 
         # constant mask tensor reused in the forward pass
         self._mask_tensor = tf.constant(self.list_kernel_mask, dtype=tf.int32)
-        # the slots of the kernel that belong to each ring (ring 0: the centre alone), for neighbor_reduce="max"
+        # the slots of the kernel that belong to each ring (ring 0: the centre alone), for neighbor_reduce="max" and "or"
         self._ring_slots = [[k for k, ring in enumerate(self.list_kernel_mask) if ring == r] for r in range(self.num_rings)]
         self.quantize_step = self._resolve_quantize_step()
 
@@ -325,8 +344,8 @@ class TDSCAN(tf.keras.layers.Layer):
         return self._format_qspec(int_bits=int_bits, frac_bits=frac_bits, signed=signed)
 
     def _spatial_terms(self):
-        """Number of products added in the spatial accumulator of one time tap: the K patches of the kernel ("sum"), one per ring ("max")."""
-        return self.num_rings if self.neighbor_reduce == "max" else self.K
+        """Number of products added in the spatial accumulator of one time tap: the K patches of the kernel ("sum"), one per ring ("max", "or")."""
+        return self.K if self.neighbor_reduce == "sum" else self.num_rings
 
     def _derive_temporal_qspec(self, convolution_qspec):
         conv_spec = parse_qspec(convolution_qspec)
@@ -464,7 +483,7 @@ class TDSCAN(tf.keras.layers.Layer):
         # The filename fingerprint (structure + quantization + weights) keeps two
         # runs that differ only in those from overwriting each other. It is NOT
         # the 'id' in get_params: that one is weights-only (see _weights_id).
-        kind = "tdscanmax" if self.neighbor_reduce == "max" else "tdscan"
+        kind = {"sum": "tdscan", "max": "tdscanmax", "or": "tdscanor", "msb_or": "tdscanmsbor"}[self.neighbor_reduce]
         return f"{kind}{self.eps_xy}{self.eps_t}h{self._filename_fingerprint()}"
 
     def stage_type(self):
@@ -761,25 +780,77 @@ class TDSCAN(tf.keras.layers.Layer):
 
     def _forward_kernel(self):
         """The kernel the forward pass multiplies by: (L, K, Cin, Cout), one weight per patch of the kernel, for "sum";
-        (L, R, Cin, Cout), one weight per ring, for "max" (it multiplies the max of each ring, see _reduce_neighbors)."""
-        if self.neighbor_reduce == "max":
+        (L, R, Cin, Cout), one weight per ring, for "max" and "or" (it multiplies the max or the OR of each ring, see _reduce_neighbors)."""
+        if self.neighbor_reduce != "sum":
             return tf.squeeze(self.kernel_rings, axis=2)
         return self._full_kernel()
 
     def _reduce_neighbors(self, x_tn):
-        """``x_tn`` (..., N, K, C), the K patches of the kernel of each patch: unchanged for "sum"; for "max" (..., N, R, C),
-        the max over the patches of each ring (ring 0 is the patch itself). The slot axis is the one before the last."""
-        if self.neighbor_reduce != "max":
+        """``x_tn`` (..., N, K, C), the K patches of the kernel of each patch: unchanged for "sum"; for "max" / "or" (..., N, R, C),
+        the max / the bitwise OR over the patches of each ring (ring 0 is the patch itself). The slot axis is the one before the last.
+        "or" / "msb_or": an integer ``x_tn`` (the integer path) is ORed as it is; a float one is rounded to integers, ORed, and passes the
+        gradient of the max (straight-through)."""
+        if self.neighbor_reduce == "sum":
             return x_tn
         axis = len(x_tn.shape) - 2
-        return tf.stack([tf.reduce_max(tf.gather(x_tn, slots, axis=axis), axis=axis) for slots in self._ring_slots], axis=axis)
+        rings = [tf.gather(x_tn, slots, axis=axis) for slots in self._ring_slots]
+        if self.neighbor_reduce == "max":
+            return tf.stack([tf.reduce_max(ring, axis=axis) for ring in rings], axis=axis)
+        if x_tn.dtype.is_integer:
+            msb = self._msb_or_msb(integer_path=True)
+            return tf.stack([self._bitwise_reduce_along(ring, axis, msb) for ring in rings], axis=axis)
+        msb = self._msb_or_msb(integer_path=False)
+        maxed = tf.stack([tf.reduce_max(ring, axis=axis) for ring in rings], axis=axis)
+        ored = tf.stack([self._bitwise_reduce_along(tf.cast(tf.round(ring), tf.int64), axis, msb) for ring in rings], axis=axis)
+        return maxed + tf.stop_gradient(tf.cast(ored, x_tn.dtype) - maxed)
+
+    def _msb_or_msb(self, integer_path):
+        """The MSB of the codes for "msb_or" (None for "or"): the top bit of the input register (integer path), or of an integer code with
+        the integer bits of the input format (float path; MSB_OR_CODE_BITS without quantize_step)."""
+        if self.neighbor_reduce != "msb_or":
+            return None
+        qspec = self.quantize_step.get("input") if isinstance(getattr(self, "quantize_step", None), dict) else None
+        if qspec is None:
+            return 1 << (self.MSB_OR_CODE_BITS - 1)
+        spec = parse_qspec(qspec)
+        bits = int(spec["int_bits"]) + (int(spec["frac_bits"]) if integer_path else 0)
+        return 1 << (bits - 1)
+
+    @staticmethod
+    def _bitwise_reduce_along(values, axis, msb=None):
+        """Bitwise OR of an integer tensor along ``axis`` (a ring has a few slots: an unrolled chain of ORs). With ``msb`` (MSB-select OR):
+        the OR of the slots whose ``msb`` bit is that of the OR of all the slots (the ones with the MSB set if any, else all)."""
+        parts = tf.unstack(values, axis=axis)
+        if msb is not None:
+            msb = tf.constant(msb, values.dtype)
+            top = parts[0] & msb
+            for part in parts[1:]:
+                top = tf.bitwise.bitwise_or(top, part & msb)
+            parts = [tf.where(tf.equal(part & msb, top), part, tf.zeros_like(part)) for part in parts]
+        out = parts[0]
+        for part in parts[1:]:
+            out = tf.bitwise.bitwise_or(out, part)
+        return out
+
+    @staticmethod
+    def _bitwise_reduce_numpy(codes, axis, msb=None):
+        """NumPy twin of :meth:`_bitwise_reduce_along`."""
+        if msb is not None:
+            top = np.bitwise_or.reduce(codes & msb, axis=axis, keepdims=True)
+            codes = np.where((codes & msb) == top, codes, 0)
+        return np.bitwise_or.reduce(codes, axis=axis)
 
     def _reduce_neighbors_numpy(self, x_tn):
-        """NumPy twin of :meth:`_reduce_neighbors`."""
-        if self.neighbor_reduce != "max":
+        """NumPy twin of :meth:`_reduce_neighbors` (forward only)."""
+        if self.neighbor_reduce == "sum":
             return x_tn
         axis = x_tn.ndim - 2
-        return np.stack([np.take(x_tn, slots, axis=axis).max(axis=axis) for slots in self._ring_slots], axis=axis)
+        if self.neighbor_reduce == "max":
+            return np.stack([np.take(x_tn, slots, axis=axis).max(axis=axis) for slots in self._ring_slots], axis=axis)
+        codes = np.rint(x_tn).astype(np.int64)
+        msb = self._msb_or_msb(integer_path=False)
+        ored = np.stack([self._bitwise_reduce_numpy(np.take(codes, slots, axis=axis), axis, msb) for slots in self._ring_slots], axis=axis)
+        return ored.astype(x_tn.dtype)
 
     def _training_kernel(self):
         weight_qspec = self._weight_quantize_qspec()
@@ -792,7 +863,7 @@ class TDSCAN(tf.keras.layers.Layer):
                 overflow_mode=self.overflow_mode,
                 quantization_mode=self.fixed_point_quantization_mode,
             )
-            if self.neighbor_reduce == "max":
+            if self.neighbor_reduce != "sum":
                 return tf.squeeze(kernel_rings_q, axis=2)
             return tf.squeeze(tf.gather(kernel_rings_q, self._mask_tensor, axis=1), axis=2)
         return ste_fixed_point(
@@ -1003,7 +1074,7 @@ class TDSCAN(tf.keras.layers.Layer):
         x = x.astype(np.float32, copy=False)
 
         _, _, num_frames, cin = x.shape
-        w_full = self._forward_kernel().numpy().astype(np.float32, copy=False)  # (L,K,C,O); (L,R,C,O) for neighbor_reduce="max"
+        w_full = self._forward_kernel().numpy().astype(np.float32, copy=False)  # (L,K,C,O); (L,R,C,O) for neighbor_reduce="max" / "or"
         _, _, cin_kernel, _ = w_full.shape
         if cin != cin_kernel:
             raise ValueError(f"Input channels ({cin}) do not match kernel channels ({cin_kernel}).")
@@ -1032,7 +1103,7 @@ class TDSCAN(tf.keras.layers.Layer):
         mask_n = valid_n[np.newaxis, np.newaxis, np.newaxis, :, :, np.newaxis]
         x_tn = self._reduce_neighbors_numpy(np.where(mask_n, x_tn, np.float32(self.pad_value)))
 
-        # Sum over temporal taps, neighbor slots (rings for "max"), and input channels.
+        # Sum over temporal taps, neighbor slots (rings for "max" / "or"), and input channels.
         out = np.einsum("btlnkc,lkco->btno", x_tn, w_full, optimize=True)
 
         # Match the public layer output layout: (B,T,N,O) -> (B,N,T,O).
@@ -1217,18 +1288,20 @@ class TDSCAN(tf.keras.layers.Layer):
                 src_slice = slice(0, num_frames - shift)
             has_valid_temporal_samples = dst_slice.stop > dst_slice.start
 
-            if self.neighbor_reduce == "max":
-                # TDSCAN-max: for each patch and each ring, the max over the patches of the ring at this tap (pad_value for a
-                # missing neighbour or a sample outside the window), times the weight of the ring. Written with explicit loops,
-                # independently of the TensorFlow path.
+            if self.neighbor_reduce != "sum":
+                # TDSCAN-max / -or: for each patch and each ring, the max (the bitwise OR) over the patches of the ring at this tap
+                # (pad_value for a missing neighbour or a sample outside the window), times the weight of the ring. Written with
+                # explicit loops, independently of the TensorFlow path.
                 frames = np.full((batch_size, num_frames, self.N + 1, cin), pad_int, dtype=np.int64)       # index N: a missing neighbour
                 if has_valid_temporal_samples:
                     frames[:, dst_slice, :self.N, :] = np.transpose(x_int[:, :, src_slice, :], (0, 2, 1, 3))
                 for n in range(self.N):
                     for r, slots in enumerate(self._ring_slots):
                         members = [neigh_idx[n, k] if neigh_idx[n, k] >= 0 else self.N for k in slots]
-                        ring_max = frames[:, :, members, :].max(axis=2)                                    # (B,T,C)
-                        spatial_acc[:, :, l, n, :] += np.einsum("btc,co->bto", ring_max, w_full_int[l, r], optimize=True)
+                        ring = frames[:, :, members, :]
+                        reduced = (ring.max(axis=2) if self.neighbor_reduce == "max"
+                                   else self._bitwise_reduce_numpy(ring, 2, self._msb_or_msb(integer_path=True)))       # (B,T,C)
+                        spatial_acc[:, :, l, n, :] += np.einsum("btc,co->bto", reduced, w_full_int[l, r], optimize=True)
                 continue
 
             for n in range(self.N): # loop over target pixels; for each one, gather its neighbors and apply the kernel

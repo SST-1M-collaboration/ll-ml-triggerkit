@@ -254,7 +254,7 @@ class TriggerChain:
         the sums over the neighbours of each patch; ``mode`` (default ``"patch7"``), ``threshold_flower``.
     ``"tdscan"``
         the TDSCAN; ``eps_xy`` (rings of neighbours, default 1), ``eps_t`` (samples on each side, default 1), ``filters``, ``share_neighbors``, ``initializer``,
-        ``quantize_step``, ``overflow_mode``, ``quantization_mode``, ``rescale_shift``, ``pad_value``, ``fake_quant_accumulators``, ``neighbor_reduce`` (``"sum"``, the default, or ``"max"``: the max of each ring instead of its sum, TDSCAN-max) and the penalties
+        ``quantize_step``, ``overflow_mode``, ``quantization_mode``, ``rescale_shift``, ``pad_value``, ``fake_quant_accumulators``, ``neighbor_reduce`` (``"sum"``, the default, ``"max"``: the max of each ring instead of its sum, TDSCAN-max, ``"or"``: the bitwise OR of the codes of each ring, TDSCAN-or, or ``"msb_or"``: the MSB-select OR, an approximation of the max) and the penalties
         ``mean_penalty_lambda`` / ``mean_penalty_target`` / ``std_penalty_lambda`` / ``std_penalty_target``. ``quantize``, ``word_bits`` and ``frac_bits`` are refused.
     ``"score_quantizer"``
         ``edges``: the bin edges of the quantizer.
