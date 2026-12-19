@@ -2692,7 +2692,7 @@ class TriggerChain:
                 wf_out = layer([wf_input, pedestal_input], training=False)
             else:
                 wf_out = layer(wf_input, training=False)
-            wf_out_np = wf_out.numpy()[0] # remove batch dimension
+            wf_out_np = keras_ops.convert_to_numpy(wf_out)[0] # remove batch dimension
             # if the output has a last dimension of 1, remove it
             if wf_out_np.ndim == 3 and wf_out_np.shape[2] == 1:
                 wf_out_np = wf_out_np[:, :, 0]

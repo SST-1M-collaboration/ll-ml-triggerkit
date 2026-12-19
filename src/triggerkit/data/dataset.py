@@ -633,6 +633,13 @@ class TriggerDataset:
         return self.simulation.simulated(particle)
 
     # ------------------------------------------------------------------ #
+    def _dataset(self, gamma_files, *, training, extra_files=None):
+        """The ``(features, label)`` batches of a gamma-file subset, read as the training or as the validation (the name scripts written for the former
+        tf.data pipeline call): a loader of :mod:`triggerkit.data.keras_dataset`."""
+        from triggerkit.data.keras_dataset import split_batches
+
+        return split_batches(self, gamma_files, training=training, extra_files=extra_files)[0]
+
     def train_val_datasets(self, pack=None, **kwargs):
         """``(train, val)``: the batches of the training and of the validation, and print what they hold (:meth:`summary`). ``val`` is ``None`` when the split
         yields no validation files.

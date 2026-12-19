@@ -32,7 +32,9 @@ def _weighted_pairwise(y_true, y_pred, sharpness):
     n_pairs = ops.sum(channels[:, LABEL]) * ops.sum(neg)
     pair_weight = pos[:, None] * neg[None, :] * (1.0 - ops.eye(ops.shape(pos)[0]))  # (B, B), no sample against itself
     diff = y_pred[:, None, :] - y_pred[None, :, :]                                # (B, B, F)
-    per_col = ops.sum(pair_weight[:, :, None] * ops.softplus(-sharpness * diff), axis=(0, 1))
+    terms = ops.softplus(-sharpness * diff)
+    # a pair of weight 0 is not read (an infinite score against itself gives inf - inf, and NaN * 0 would be NaN)
+    per_col = ops.sum(pair_weight[:, :, None] * ops.where(pair_weight[:, :, None] > 0.0, terms, ops.zeros_like(terms)), axis=(0, 1))
     return ops.where(n_pairs > 0.0, ops.sum(per_col) / ops.maximum(n_pairs, 1e-12), 0.0)
 
 
@@ -47,7 +49,8 @@ def _pairwise(y_true, y_pred, sharpness):
     pos, neg = ops.cast(y_true > 0.5, "float32"), ops.cast(y_true < 0.5, "float32")
     n_pairs = ops.sum(pos) * ops.sum(neg)
     diff = y_pred[:, None, :] - y_pred[None, :, :]                                # (B, B, F)
-    per_col = ops.sum((pos[:, None] * neg[None, :])[:, :, None] * ops.softplus(-sharpness * diff), axis=(0, 1))
+    pair, terms = (pos[:, None] * neg[None, :])[:, :, None], ops.softplus(-sharpness * diff)
+    per_col = ops.sum(ops.where(pair > 0.0, terms, ops.zeros_like(terms)), axis=(0, 1))     # a pair that is not (positive, negative) is not read
     return ops.where(n_pairs > 0.0, ops.sum(per_col) / ops.maximum(n_pairs, 1.0), 0.0)
 
 

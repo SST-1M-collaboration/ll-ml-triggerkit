@@ -19,7 +19,8 @@ def compute_trig_rate_from_pred(y_true, y_pred, window_size_sec, hard=True, from
     else:
         trig = y_pred                                                  # differentiable proxy (soft count)
 
-    total_trig_bg_events = ops.sum(trig * background)
+    # where, not a product: the prediction of a signal event is not read at all (a NaN there does not reach the rate, as with the former boolean_mask)
+    total_trig_bg_events = ops.sum(ops.where(background > 0, trig, ops.zeros_like(trig)))
     total_bg_events = ops.sum(background)
 
     rate_hz = (total_trig_bg_events / (total_bg_events + 1e-6)) / ops.cast(window_size_sec, "float32")

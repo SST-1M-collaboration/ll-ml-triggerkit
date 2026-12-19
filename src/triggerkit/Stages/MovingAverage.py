@@ -66,7 +66,7 @@ class TemporalMovingAverage(keras.layers.Layer):
         # its own (a [w, C, 1] kernel would SUM the channels into one).
         x_flat = ops.reshape(ops.transpose(x, (0, 1, 3, 2)), (-1, t, 1))
 
-        y_flat = ops.conv(x_flat, ops.convert_to_tensor(self._kernel), strides=1, padding="same")  # (B*N*C, T, 1)
+        y_flat = ops.conv(x_flat, ops.convert_to_tensor(self._kernel), strides=1, padding="same", data_format="channels_last")  # (B*N*C, T, 1)
 
         y = ops.transpose(ops.reshape(y_flat, (-1, n, c, t)), (0, 1, 3, 2))  # (B, N, T, C)
 

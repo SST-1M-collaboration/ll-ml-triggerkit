@@ -59,6 +59,17 @@ def _batch_arrays(features, label):
     return {key: np.asarray(value).view(BatchArray) for key, value in features.items()}, np.asarray(label).view(BatchArray)
 
 
+def _transformed(out, transforms, rng):
+    """``out`` after the transforms; a ``(features dict, label)`` batch keeps arrays with ``.numpy()`` (a transform adds plain arrays: ``particle``, the
+    channels of the label). What a pack function returns (the inputs and targets of a model) is left as it is."""
+    for transform in transforms:
+        out = transform(*out, rng)
+    if isinstance(out, tuple) and len(out) == 2 and isinstance(out[0], dict) and isinstance(out[1], np.ndarray):
+        if all(isinstance(value, np.ndarray) for value in out[0].values()):
+            return _batch_arrays(*out)
+    return out
+
+
 class _Views:
     """What every loader of this module shares: other views of the same batches (``map``), their first batches (``take``), and the calls of a ``tf.data``
     pipeline that have nothing to do here (``prefetch``, ``cache``), so that a script written for one still runs."""
@@ -140,8 +151,7 @@ class NumpyBatches(_Views, keras.utils.PyDataset):
             features = {key: value[rows] for key, value in self.features.items()}
         out = _batch_arrays(features, self.labels[rows].copy())
         rng = np.random.default_rng([self.seed, self.epoch, index])
-        for transform in self.transforms:
-            out = transform(*out, rng)
+        out = _transformed(out, self.transforms, rng)
         return out
 
 
@@ -188,7 +198,7 @@ class SelectedBatches(NumpyBatches):
         survivors = np.flatnonzero(self._selection[0])
         self.n_selected = int(survivors.size)
         self._order = np.random.default_rng([self.seed, self.epoch]).permutation(survivors) if self.shuffle else survivors
-        if (self.n_selected < self.batch_size) if self.drop_remainder else (self.n_selected == 0):
+        if self.drop_remainder and self.n_selected < self.batch_size:      # without ``full`` (a watched source) no event passing is an empty loader
             raise ValueError(f"{self.n_selected} of the {n} event(s) of the split pass the selection: they do not fill one batch of {self.batch_size}")
 
     def __len__(self):
@@ -214,8 +224,7 @@ class SelectedBatches(NumpyBatches):
             features["t_trig"], features["window_start"] = t_trig[rows].copy(), start[rows].copy()
         out = _batch_arrays(features, self.labels[rows].copy())
         rng = np.random.default_rng([self.seed, self.epoch, index])
-        for transform in self.transforms:
-            out = transform(*out, rng)
+        out = _transformed(out, self.transforms, rng)
         return out
 
 
@@ -313,9 +322,27 @@ class StreamBatches(_Views, keras.utils.PyDataset):
             position = self._served
         out = _batch_arrays(*out)
         rng = np.random.default_rng([int(self.reader.cfg.seed), self.epoch, position])
-        for transform in self.transforms:
-            out = transform(*out, rng)
+        out = _transformed(out, self.transforms, rng)
         return out
+
+
+    def take(self, n):
+        """The first ``n`` batches of a NEW pass over the files, as a generator: the stream ``fit`` reads from is not touched, and every call gives the same
+        batches when the reader does not shuffle (what ``dataset.take(n)`` did on a ``tf.data`` pipeline)."""
+        import itertools
+
+        def batches():
+            stream = self._one_pass()
+            try:
+                for position, out in enumerate(itertools.islice(stream, int(n)), start=1):
+                    out = _batch_arrays(*out)
+                    rng = np.random.default_rng([int(self.reader.cfg.seed), 0, position])
+                    out = _transformed(out, self.transforms, rng)
+                    yield out
+            finally:
+                stream.close()
+
+        return batches()
 
 
 class SampleBatches(_Views, keras.utils.PyDataset):
@@ -385,8 +412,7 @@ class SampleBatches(_Views, keras.utils.PyDataset):
             position = self._served
         out = _batch_arrays(out[0], out[1])
         rng = np.random.default_rng([self.seed, self.epoch, position])
-        for transform in self.transforms:
-            out = transform(*out, rng)
+        out = _transformed(out, self.transforms, rng)
         return out
 
 
@@ -560,36 +586,44 @@ def train_val_batches(dataset, *, pack: Optional[Transform] = None, **kwargs) ->
         if not files:
             out.append(None)
             continue
-        extra_files = {p: split[0 if training else 1] for p, split in extra.items()}
-        reader, static = dataset._reader(files, training=training, extra_files=extra_files)
-        selected = bool(dataset.gated_by) or (dataset._plans is not None and not static)
-        split_files = {"gamma": list(files), "nsb": list(reader.nsb_files), **{p: list(f) for p, f in extra_files.items()}}
-        if not dataset.load_ram:
-            # a streamed split: the reader shuffles (its buffer), rolls the NSB and casts the true signal itself; the events are counted once (see StreamBatches)
-            steps = [t for t in _transforms(dataset, training, pack, roll=False) if t is not true_signal_float32]
-            out.append(StreamBatches(reader, dataset.batch_size, select=_selector(dataset) if selected else None,
-                                     full=selected or dataset._plans is not None, transforms=steps, **kwargs))
-            dataset._splits["train" if training else "val"] = {"files": split_files, "ds": None, "in_ram": False}
-            continue
-        features, labels = reader.ram_arrays()
-        seed = dataset.seed if training else dataset.seed + 2905                      # the roll seeds of TriggerDataset._config
-        if selected:
-            # events are selected (a gate, an upstream trigger): the batches of an epoch are known once the selection of the epoch is done
-            make = lambda pack_: SelectedBatches(features, labels, dataset.batch_size, select=_selector(dataset), roll=dataset.nsb_roll, shuffle=training, seed=seed,
-                                                 transforms=_transforms(dataset, training, pack_, roll=False), **({} if pack_ is None else kwargs))
-        else:
-            # TriggerDataset keeps only the full batches when it cuts a window (_full_batches); without a window its last batch can be short
-            make = lambda pack_: NumpyBatches(features, labels, dataset.batch_size, shuffle=training, seed=seed, drop_remainder=dataset._plans is not None,
-                                              transforms=_transforms(dataset, training, pack_), **({} if pack_ is None else kwargs))
-        out.append(make(pack))
-        # what the split holds, for TriggerDataset.summary(): the same batches before ``pack`` (the same arrays, not a copy)
-        dataset._splits["train" if training else "val"] = {"files": split_files, "ds": make(None), "in_ram": True}
+        batches, dataset._splits["train" if training else "val"] = split_batches(
+            dataset, files, training=training, extra_files={p: split[0 if training else 1] for p, split in extra.items()}, pack=pack, **kwargs)
+        out.append(batches)
     print(dataset.summary(), flush=True)
     return out[0], out[1]
 
 
+def split_batches(dataset, files, *, training, extra_files=None, pack: Optional[Transform] = None, **kwargs):
+    """``(batches, what the split holds)`` for the gamma files ``files`` of a :class:`~triggerkit.data.dataset.TriggerDataset`, read as its training
+    (``training=True``: shuffled, rolled, rotated) or as its validation. The second value is what ``TriggerDataset.summary()`` reads."""
+    extra_files = dict(extra_files or {})
+    reader, static = dataset._reader(files, training=training, extra_files=extra_files)
+    selected = bool(dataset.gated_by) or (dataset._plans is not None and not static)
+    split_files = {"gamma": list(files), "nsb": list(reader.nsb_files), **{p: list(f) for p, f in extra_files.items()}}
+    if not dataset.load_ram:
+        # a streamed split: the reader shuffles (its buffer), rolls the NSB and casts the true signal itself; the events are counted once (see StreamBatches)
+        steps = [t for t in _transforms(dataset, training, pack, roll=False) if t is not true_signal_float32]
+        batches = StreamBatches(reader, dataset.batch_size, select=_selector(dataset) if selected else None,
+                                full=selected or dataset._plans is not None, transforms=steps, **kwargs)
+        return batches, {"files": split_files, "ds": None, "in_ram": False}
+    features, labels = reader.ram_arrays()
+    seed = dataset.seed if training else dataset.seed + 2905                      # the roll seeds of TriggerDataset._config
+    if selected:
+        # events are selected (a gate, an upstream trigger): the batches of an epoch are known once the selection of the epoch is done
+        make = lambda pack_: SelectedBatches(features, labels, dataset.batch_size, select=_selector(dataset), roll=dataset.nsb_roll, shuffle=training, seed=seed,
+                                             transforms=_transforms(dataset, training, pack_, roll=False), **({} if pack_ is None else kwargs))
+    else:
+        # TriggerDataset keeps only the full batches when it cuts a window (_full_batches); without a window its last batch can be short
+        make = lambda pack_: NumpyBatches(features, labels, dataset.batch_size, shuffle=training, seed=seed, drop_remainder=dataset._plans is not None,
+                                          transforms=_transforms(dataset, training, pack_), **({} if pack_ is None else kwargs))
+    # what the split holds, for TriggerDataset.summary(): the same batches before ``pack`` (the same arrays, not a copy)
+    return make(pack), {"files": split_files, "ds": make(None), "in_ram": True}
+
+
 def first_batches(dataset, n):
     """The first ``n`` batches of ``dataset``, as a generator: a loader of this module (indexed), or any iterable of batches (a list, a generator)."""
+    if isinstance(dataset, StreamBatches):                  # a new pass: reading by index would take the batches of the stream the training reads
+        return dataset.take(n)
     if hasattr(dataset, "__getitem__") and hasattr(dataset, "__len__"):
         return (dataset[i] for i in range(min(len(dataset), int(n))))
     import itertools

@@ -58,7 +58,7 @@ def receptive_field_dilation(tdscan_layer):
         space = ops.max(around, axis=2)                                          # (B, N, T)
         n, t = (space.shape[i] if space.shape[i] is not None else ops.shape(space)[i] for i in (1, 2))
         flat = ops.reshape(space, (-1, t, 1))
-        flat = ops.max_pool(flat, pool_size=width, strides=1, padding="same")    # the samples t - eps_t .. t + eps_t
+        flat = ops.max_pool(flat, pool_size=width, strides=1, padding="same", data_format="channels_last")    # the samples t - eps_t .. t + eps_t
         return ops.reshape(flat, (-1, n, t))
 
     return dilate

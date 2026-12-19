@@ -19,8 +19,8 @@ def _files(tmp_path, n_gamma=8, n_nsb=2):
 
 def _dataset(tmp_path, **kw):
     gamma, nsb = _files(tmp_path)
-    return TriggerDataset(Simulation(gamma=gamma, nsb=NsbSet(nsb)), batch_size=8, tel_id_only=1, percent_validation=0.25, load_ram=True,
-                          **{"targets": ("class", "true_image"), **kw})
+    return TriggerDataset(Simulation(gamma=gamma, nsb=NsbSet(nsb)), batch_size=8, tel_id_only=1, percent_validation=0.25,
+                          **{"load_ram": True, "targets": ("class", "true_image"), **kw})
 
 
 def _arrays(n=40, p=6, s=5, seed=0):
@@ -166,3 +166,65 @@ def test_a_selection_that_does_not_fill_a_batch_is_refused():
 
     with pytest.raises(ValueError, match="0 of the 40 event"):
         SelectedBatches(features, labels, 8, select=nothing_passes)
+
+
+def test_one_split_alone_is_the_validation_of_the_pair(tmp_path):
+    """``TriggerDataset._dataset(files, training=False)``, the call of scripts that read only a validation: the batches ``train_val_datasets()`` gives."""
+    ds = _dataset(tmp_path, window=Fixed(12, 16))
+    _, val = ds.train_val_datasets()
+    alone = ds._dataset(ds.split_files()[1], training=False)
+    assert len(alone) == len(val) > 0
+    for (features, label), (other, other_label) in zip(val, alone):
+        np.testing.assert_array_equal(label, other_label)
+        assert set(features) == set(other)
+        for key in features:
+            np.testing.assert_array_equal(features[key], other[key], err_msg=key)
+
+
+def test_the_first_batches_of_a_streamed_split_are_a_pass_of_their_own(tmp_path):
+    """A callback that scores the first batches at every epoch (``ExactMetrics``) must get the same batches each time and take none from the stream ``fit``
+    reads: ``dataset.take(n)`` of the former tf.data pipeline."""
+    from triggerkit.data.keras_dataset import StreamBatches, first_batches
+
+    _, val = _dataset(tmp_path, window=Fixed(12, 16), nsb_roll=False, load_ram=False).train_val_datasets()
+    assert isinstance(val, StreamBatches) and len(val) >= 2
+    whole = [val[i] for i in range(len(val))]
+    val.on_epoch_begin()
+    first = val[0]                                                         # the training side has read one batch of the next pass
+    for _ in range(2):
+        taken = list(first_batches(val, 2))
+        assert len(taken) == 2
+        for (features, label), (other, other_label) in zip(whole, taken):
+            np.testing.assert_array_equal(label, other_label)
+            np.testing.assert_array_equal(features["waveform"], other["waveform"])
+    np.testing.assert_array_equal(val[1][0]["waveform"], whole[1][0]["waveform"])        # the stream went on where it was
+    np.testing.assert_array_equal(first[0]["waveform"], whole[0][0]["waveform"])
+
+
+def test_the_pairwise_loss_does_not_read_the_pairs_it_does_not_count():
+    """An infinite score: its difference with itself is ``inf - inf``; that pair has no weight and must not reach the loss."""
+    import keras
+    from triggerkit.training.losses import PairwiseAUCLoss
+
+    loss = PairwiseAUCLoss()
+    value = keras.ops.convert_to_numpy(loss(np.array([1.0, 0.0], np.float32), np.array([[np.inf], [0.0]], np.float32)))
+    assert np.isfinite(value) and abs(float(value)) < 1e-6
+
+
+def test_a_streamed_training_draws_again_at_every_epoch_and_a_validation_does_not(tmp_path):
+    """``load_ram=False``: the NSB roll and the order of an epoch are not those of the previous one (as with the former tf.data pipeline); a validation is the
+    same batches at every pass."""
+    train, val = _dataset(tmp_path, window=Fixed(12, 16), nsb_roll=True, load_ram=False).train_val_datasets()
+
+    def epoch(batches):
+        batches.on_epoch_begin()
+        return np.concatenate([batches[i][0]["waveform"] for i in range(len(batches))])
+
+    assert not np.array_equal(epoch(train), epoch(train))
+    np.testing.assert_array_equal(epoch(val), epoch(val))
+
+
+def test_the_arrays_a_transform_adds_have_the_numpy_method_too(tmp_path):
+    _, val = _dataset(tmp_path, window=Fixed(12, 16)).train_val_datasets()
+    features, label = val[0]
+    assert all(type(value.numpy()) is np.ndarray for value in features.values()) and type(label.numpy()) is np.ndarray

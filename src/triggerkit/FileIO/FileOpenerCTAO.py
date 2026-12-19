@@ -367,7 +367,12 @@ class SimTelTFDataset:
             yield from self._numpy_batches_from_ram()
             return
         self._reset_quotas()
-        stream = self._stream_factory()
+        # the draws of a pass (file order, shuffle buffer, NSB roll) are those of its number: a new epoch is not the previous one again, unless
+        # ``reseed_each_pass`` (a validation: the same batches at every pass)
+        count = self.__dict__.get("_numpy_stream_passes", 0)
+        self._numpy_stream_passes = count + 1
+        drawn = 0 if self.cfg.reseed_each_pass else count
+        stream = self._stream_factory(rng=np.random.default_rng(self.cfg.seed if drawn == 0 else [int(self.cfg.seed), drawn]))
         dtypes, padding = self._numpy_dtypes(), self._numpy_padding()
         batch_size = int(self.cfg.batch_size)
 
@@ -386,7 +391,7 @@ class SimTelTFDataset:
             if not self.cfg.shuffle_samples:
                 yield from items
                 return
-            draw, buffer = np.random.default_rng(self.cfg.seed), []
+            draw, buffer = np.random.default_rng(self.cfg.seed if drawn == 0 else [int(self.cfg.seed), drawn, 1]), []
             for item in items:
                 if len(buffer) < int(self.cfg.sample_shuffle_buffer):
                     buffer.append(item)
@@ -416,7 +421,7 @@ class SimTelTFDataset:
             if self.cfg.nsb_roll_augment:
                 from triggerkit.data.keras_dataset import nsb_roll
 
-                features, labels = nsb_roll(features, labels, np.random.default_rng([int(self.cfg.nsb_roll_seed), index]))
+                features, labels = nsb_roll(features, labels, np.random.default_rng([int(self.cfg.nsb_roll_seed), drawn, index]))
             return features, labels
 
         rows, index = [], 0
