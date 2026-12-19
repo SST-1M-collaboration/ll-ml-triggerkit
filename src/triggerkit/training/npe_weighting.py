@@ -20,6 +20,7 @@ A sample is described by four numbers, the "channels" (last axis, size 4): ``[la
   that a batch with few gammas in the range gives a small loss;
 * metrics: ``zone_labels(channels)`` / ``PerFilterPairwiseAUCMetric(zone=True)`` / ``ExactMetrics`` count the zone only.
 """
+import numpy as np
 from keras import ops
 
 LABEL, POS_WEIGHT, NEG_WEIGHT, IN_ZONE = 0, 1, 2, 3
@@ -107,6 +108,8 @@ def bce_target_and_weight(channels):
     """
     pos, neg = channels[..., POS_WEIGHT], channels[..., NEG_WEIGHT]
     weight = pos + neg
+    if isinstance(channels, np.ndarray):                 # a numpy batch (a ``pack`` function of the data loader): numpy out
+        return np.divide(pos, weight, out=np.zeros_like(pos), where=weight != 0), weight
     target = ops.divide_no_nan(pos, weight)
     return target, weight
 

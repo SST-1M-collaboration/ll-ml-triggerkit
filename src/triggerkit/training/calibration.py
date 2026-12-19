@@ -58,7 +58,7 @@ def _score_distributions(chain, score_tensor, gamma_files, config):
         nsb_files=chain.simtel_nsb_path,
         opener_cls=AsyncFileOpenerProcess,
         config=config,
-    ).numpy_batches()                                   # numpy batches, no tf.data (the shuffle and the NSB rolls are numpy's draws)
+    ).numpy_batches()                                   # numpy batches (the shuffle and the NSB rolls are numpy's draws)
 
     scores_g, scores_n = [], []
     for feat, lbl in batches:

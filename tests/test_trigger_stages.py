@@ -4,6 +4,7 @@ import os
 
 import numpy as np
 import pytest
+from keras import ops
 from sst1mpipe.trigger.emulator import score_quantizer
 
 from triggerkit.camera import sst1m
@@ -77,7 +78,6 @@ def test_sst1mpipe_fadc_is_the_tensorflow_layer():
     """The TensorFlow ``FADC`` layer (the FADC of the chains, trained on) gives sst1mpipe's FADC (``TriggerEmulator._compute_trigger_traces``, the FADC of every
     conversion) on the same raw pixels and float pedestals: both clips (4095 per pixel, 0..255 per triplet) and pixels below their pedestal, which stay negative in
     the sum. The pedestals are positive: the layer truncates them toward zero, sst1mpipe takes their floor (the same for a positive value)."""
-    tf = pytest.importorskip("tensorflow")
     import astropy.units as u
     from ctapipe.instrument import CameraGeometry
     from sst1mpipe.trigger import TriggerEmulator
@@ -93,7 +93,7 @@ def test_sst1mpipe_fadc_is_the_tensorflow_layer():
     geometry = CameraGeometry(name="DigiCam", pix_id=np.arange(sst1m.N_PIXELS), pix_x=x * u.cm, pix_y=y * u.cm, pix_area=np.full(sst1m.N_PIXELS, 5.0) * u.cm ** 2,
                               pix_type="hexagonal")
     layer = FADC(geometry, FADCList())
-    from_tf = np.asarray(layer([tf.constant(waveform), tf.constant(pedestal)]))
+    from_tf = ops.convert_to_numpy(layer([ops.convert_to_tensor(waveform), ops.convert_to_tensor(pedestal)]))
     from_sst1mpipe = np.stack([TriggerEmulator._compute_trigger_traces(w, p) for w, p in zip(waveform, pedestal)])
     assert np.array_equal(from_tf, from_sst1mpipe)
     assert from_sst1mpipe[0, 0, 0] == 15 and (from_sst1mpipe == 0).any() and (from_sst1mpipe == 255).any()
@@ -130,7 +130,6 @@ def test_gamma_follows_the_definition_of_the_deployed_tdscan():
 def test_sst1mpipe_tdscan_is_the_tensorflow_layer(power_of_two):
     """The TensorFlow ``TDSCAN`` layer (the stage of the chains, eps_xy 1, eps_t 2, shared rings) gives sst1mpipe's scores on the same codes: identical with the
     deployed weights and with power-of-2 weights, within float32 otherwise."""
-    tf = pytest.importorskip("tensorflow")
     from ctapipe.instrument import CameraGeometry
     from traitlets.config import Config
     from sst1mpipe.constants import SUBARRAY_DESCRIPTION
@@ -149,7 +148,7 @@ def test_sst1mpipe_tdscan_is_the_tensorflow_layer(power_of_two):
     for weights in cases:
         emulator = TriggerTDSCANEmulator(SUBARRAY_DESCRIPTION, config=Config({"TriggerTDSCANEmulator": {"ring_weights": weights.tolist()}}))
         layer.set_weights_from_params(share_weights=True, ring_weights=weights.ravel(), kernel_weights=weights.ravel())
-        expected = np.asarray(layer(tf.constant(codes, tf.float32)))[..., 0]
+        expected = ops.convert_to_numpy(layer(ops.convert_to_tensor(codes, "float32")))[..., 0]
         score = np.stack([emulator.filter(c) for c in codes])
         if power_of_two:
             np.testing.assert_array_equal(score, expected)

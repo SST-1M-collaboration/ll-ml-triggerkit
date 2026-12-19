@@ -1,9 +1,6 @@
 """TriggerDataset(gated_by=...): train a downstream cascade stage only on what the upstream fires on."""
 import numpy as np
 import pytest
-
-tf = pytest.importorskip("tensorflow")
-
 from synthetic import N_PIX, write_ctapipe_h5
 from triggerkit.TriggerChain import TriggerChain
 from triggerkit.data import TriggerDataset
@@ -30,9 +27,9 @@ def patch7(files, tau, num_samples=None):
 def events(ds):
     wf, ped, lab = [], [], []
     for features, label in ds:
-        wf.append(features["waveform"].numpy().reshape(-1, N_PIX, 50))
-        ped.append(features["pedestal"].numpy().reshape(-1, N_PIX))
-        lab.append(label.numpy().reshape(-1))
+        wf.append(np.asarray(features["waveform"]).reshape(-1, N_PIX, 50))
+        ped.append(np.asarray(features["pedestal"]).reshape(-1, N_PIX))
+        lab.append(np.asarray(label).reshape(-1))
     return np.concatenate(wf), np.concatenate(ped), np.concatenate(lab)
 
 

@@ -403,7 +403,7 @@ class TriggerCascade:
         )
 
     def _dataset(self, gamma_files, nsb_files, config):
-        """The numpy batches of the files (no tf.data)."""
+        """The numpy batches of the files."""
         return SimTelTFDataset(
             gamma_files=gamma_files,
             nsb_files=nsb_files,

@@ -25,11 +25,11 @@ class ParticleRates(keras.callbacks.Callback):
 
     Parameters
     ----------
-    val_ds : batches (a numpy loader of ``triggerkit.data.keras_dataset``, or a ``tf.data.Dataset``)
+    val_ds : batches (a loader of ``triggerkit.data.keras_dataset``, or any iterable of batches)
         Batches ``(inputs, targets)`` of the validation stream; ``targets[particle_key]`` is the type code of every event (``features["particle"]``).
         The cut is set on its NSB events.
     watch : dict {name: batches} or None
-        Sources that are scored with the same cut and not learned from (``triggerkit.data.keras_dataset.watch_batches(dataset)``, or ``TriggerDataset.watch_datasets()``), printed under their name.
+        Sources that are scored with the same cut and not learned from (``TriggerDataset.watch_datasets()``), printed under their name.
     output : str
         Name of the model output that holds the score, when the model returns a dict.
     particle_key : str

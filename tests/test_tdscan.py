@@ -1,7 +1,8 @@
 import numpy as np
+from keras import ops
 import pytest
+from backend_tools import weight_gradients
 
-tf = pytest.importorskip("tensorflow")
 from ctapipe.instrument import CameraGeometry
 
 from triggerkit.Stages.TDSCAN import TDSCAN, getTDSCANNeighbors
@@ -35,7 +36,7 @@ def test_float_path_matches_numpy_reference(digicam_like):
     layer = make_layer(digicam_like, pad_value=1.0)
     set_weights(layer)
     x = adc()
-    np.testing.assert_allclose(layer(x).numpy(), layer.call_numpy(x), rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(ops.convert_to_numpy(layer(x)), layer.call_numpy(x), rtol=1e-4, atol=1e-4)
 
 
 QSTEP = {"input": "UQ4.0", "ring_weights": "SQ3.2"}
@@ -45,7 +46,7 @@ def test_quantized_tf_path_matches_numpy_reference(digicam_like):
     layer = make_layer(digicam_like, quantize_step=QSTEP)
     set_weights(layer)
     x = adc()
-    np.testing.assert_array_equal(layer.call_quantized(x).numpy(), layer.call_quantized_numpy(x))
+    np.testing.assert_array_equal(ops.convert_to_numpy(layer.call_quantized(x)), layer.call_quantized_numpy(x))
 
 
 def test_inference_uses_the_integer_path_and_equals_float_when_lossless(digicam_like):
@@ -53,9 +54,9 @@ def test_inference_uses_the_integer_path_and_equals_float_when_lossless(digicam_
     integer path must equal the plain float convolution."""
     q = make_layer(digicam_like, quantize_step=QSTEP)
     f = make_layer(digicam_like)
-    set_weights(q); f.kernel_rings.assign(q.kernel_rings.numpy())
+    set_weights(q); f.kernel_rings.assign(ops.convert_to_numpy(q.kernel_rings))
     x = adc()
-    np.testing.assert_allclose(q(x, training=False).numpy(), f(x).numpy(), atol=1e-4)
+    np.testing.assert_allclose(ops.convert_to_numpy(q(x, training=False)), ops.convert_to_numpy(f(x)), atol=1e-4)
 
 
 def test_training_forward_with_fake_quant_matches_inference(digicam_like):
@@ -66,8 +67,8 @@ def test_training_forward_with_fake_quant_matches_inference(digicam_like):
                        overflow_mode="AP_SAT")
     set_weights(layer)
     x = adc()
-    infer = layer(x, training=False).numpy()
-    train = layer(x, training=True).numpy()
+    infer = ops.convert_to_numpy(layer(x, training=False))
+    train = ops.convert_to_numpy(layer(x, training=True))
     np.testing.assert_allclose(train, infer, atol=1e-5)
     assert np.abs(infer).max() <= 2 ** 6          # the narrowed register really saturated
 
@@ -76,11 +77,9 @@ def test_gradients_flow_through_quantized_training_path(digicam_like):
     layer = make_layer(digicam_like, quantize_step=QSTEP, fake_quant_accumulators=True,
                        overflow_mode="AP_SAT")
     set_weights(layer)
-    x = tf.constant(adc())
-    with tf.GradientTape() as tape:
-        loss = tf.reduce_sum(layer(x, training=True))
-    g = tape.gradient(loss, layer.kernel_rings)
-    assert g is not None and float(tf.reduce_sum(tf.abs(g))) > 0
+    x = ops.convert_to_tensor(adc())
+    g = weight_gradients(lambda: ops.sum(layer(x, training=True)), [layer.kernel_rings])[0]
+    assert g is not None and np.abs(g).sum() > 0
 
 
 def test_quantize_step_validation(digicam_like):

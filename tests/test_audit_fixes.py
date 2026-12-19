@@ -2,6 +2,7 @@
 import os
 
 import numpy as np
+from keras import ops
 import pytest
 
 from triggerkit.Statistics.H5StatsWriter import GATED_OUT_SCORE, H5StatsWriter
@@ -89,10 +90,9 @@ def test_the_default_folder_of_a_statistics_file_is_the_current_directory(tmp_pa
 
 # ------------------------------------------------------------------------------------------------------------------------------ the weights of the gammas
 def test_an_unknown_n_pe_is_neither_a_positive_nor_a_negative_with_below_negative():
-    tf = pytest.importorskip("tensorflow")
     from triggerkit.training import NpeWeighting
 
-    channels = NpeWeighting(30, 50, shape="ramp", below="negative").channels(np.array([1, 1, 0], np.float32), np.array([np.nan, 10.0, np.nan], np.float32)).numpy()
+    channels = ops.convert_to_numpy(NpeWeighting(30, 50, shape="ramp", below="negative").channels(np.array([1, 1, 0], np.float32), np.array([np.nan, 10.0, np.nan], np.float32)))
     assert channels[0, 1] == 0 and channels[0, 2] == 0                                    # the gamma with no n_pe: weight 0 on both sides (it was a full negative)
     assert channels[1, 1] == 0 and channels[1, 2] == 1                                    # a known faint gamma is a negative
     assert channels[2, 1] == 0 and channels[2, 2] == 1                                    # the NSB keeps its weight

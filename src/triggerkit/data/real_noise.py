@@ -80,9 +80,9 @@ Then::
                              percent_validation=0.2, split_nsb=True,       # gamma FILES and noise FILES split 80 / 20 (at least 5 noise files)
                              window=Fixed(17, 16),                         # samples 17..32: 16 samples around target_sample
                              nsb_roll=False, load_ram=False)
-    train_ds, val_ds = dataset.train_val_datasets()                        # tf.data
-    for features, label in train_ds.take(1):
-        features["waveform"]       # (64, 1, 432, 16) uint16; label 1: a gamma merged on a real pedestal event, label 0: a real pedestal event alone
+    train, val = dataset.train_val_datasets()                               # numpy batches (keras.utils.PyDataset)
+    features, label = train[0]
+    features["waveform"]           # (64, 1, 432, 16) uint16; label 1: a gamma merged on a real pedestal event, label 0: a real pedestal event alone
 
 An ordinary simulation (with NSB and noise): convert the showers with ``--true-signal``, pass ``signal="true-signal"`` and the charge drop of its tuning. Protons and muons
 (``train_on``, ``watch``) are merged the same way and keep their label. Full script: ``examples/train_realnoise.py``.

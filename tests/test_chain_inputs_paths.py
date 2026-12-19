@@ -2,9 +2,6 @@
 import pathlib
 
 import pytest
-
-tf = pytest.importorskip("tensorflow")
-
 from synthetic import write_ctapipe_h5
 from triggerkit.FileIO.AsyncFileOpener import FileOpenerCTAO
 from triggerkit.TriggerChain import TriggerChain

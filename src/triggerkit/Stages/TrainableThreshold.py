@@ -179,7 +179,7 @@ class TrainableThreshold(keras.layers.Layer):
 
 CHAIN_LOCK = threading.RLock()
 """Held around ``model(x)`` followed by :func:`chain_fired` (or by a read of ``TrainableThreshold.last_score``): the score a threshold keeps is an attribute of the LAYER, written by its own
-``call``, so two threads calling the same model (the gate of ``TriggerDataset(gated_by=...)`` runs in ``tf.py_function`` threads of the data pipeline, the train and validation streams share it) could
+``call``, so two threads calling the same model (the gate of ``TriggerDataset(gated_by=...)`` runs in the threads of the data loaders, the train and validation streams share it) could
 decide on each other's scores. The lock makes "call + decision" one step."""
 
 

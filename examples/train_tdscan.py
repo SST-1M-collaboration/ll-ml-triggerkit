@@ -28,7 +28,8 @@ import glob
 import sys
 
 import numpy as np
-import tensorflow as tf
+import keras
+from keras import ops
 
 from triggerkit import training
 from triggerkit.Helper.history import save_history
@@ -128,7 +129,7 @@ def main():
     if not gamma_files or not nsb_files:
         sys.exit("no gamma or NSB files matched the given globs.")
 
-    tf.keras.utils.set_random_seed(SEED)
+    keras.utils.set_random_seed(SEED)
     print(f"Global RNG seed set to {SEED}.")
     print(f"Found {len(gamma_files)} training gamma files, {len(nsb_files)} NSB files.")
 
@@ -147,8 +148,8 @@ def main():
     # on the best-filter envelope (max over filters). This only seeds the loss
     # sharpness; tau is re-calibrated on the collapsed chain after training. The
     # reduction must be a Keras layer (score_tensor is a symbolic KerasTensor).
-    calib_score = tf.keras.layers.Lambda(
-        lambda s: tf.reduce_max(s, axis=-1), name="calib_best_filter"
+    calib_score = keras.layers.Lambda(
+        lambda s: ops.max(s, axis=-1), name="calib_best_filter"
     )(score_tensor)
     init_tau, temp, scores_g, scores_n = training.calibrate_tau(
         chain, calib_score, gamma_files
@@ -169,19 +170,19 @@ def main():
     auc_sharpness = float(temp)
     print(f"Pairwise AUC sharpness = {auc_sharpness:.4g} (from calibrated temp)")
 
-    chain.model = tf.keras.Model(inputs=_train_inputs(chain), outputs=score_tensor)
+    chain.model = keras.Model(inputs=_train_inputs(chain), outputs=score_tensor)
     chain.model.compile(
-        optimizer=tf.keras.optimizers.Adam(learning_rate=1e-3),
+        optimizer=keras.optimizers.Adam(learning_rate=1e-3),
         loss=training.make_pairwise_auc_loss_multi(sharpness=auc_sharpness, weighted=NPE_WEIGHTING is not None),
         metrics=training.make_per_filter_auc_metrics(N_FILTERS, zone=NPE_WEIGHTING is not None),
     )
     chain.model.summary()
 
     train_callbacks = [
-        tf.keras.callbacks.EarlyStopping(
+        keras.callbacks.EarlyStopping(
             monitor="val_auc_best", mode="max", patience=100,
             restore_best_weights=True, verbose=1),
-        tf.keras.callbacks.ReduceLROnPlateau(
+        keras.callbacks.ReduceLROnPlateau(
             monitor="val_auc_best", mode="max", factor=0.5, patience=20,
             min_lr=1e-5, verbose=1),
         training.PerFilterAUCLogger(N_FILTERS),
@@ -251,7 +252,7 @@ def main():
           f"new tau={post_tau:.2f}")
 
     # --- Save the collapsed filters=1 chain ----------------------------------
-    chain.model = tf.keras.Model(inputs=_train_inputs(chain), outputs=score_tensor)
+    chain.model = keras.Model(inputs=_train_inputs(chain), outputs=score_tensor)
     model_path = chain.generate_output_filename(
         folder="trained_models", base_name="trigger_chain", suffix="model.keras")
     chain.model.save(model_path)

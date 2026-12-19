@@ -16,7 +16,7 @@ import argparse
 import glob
 import os
 
-from tensorflow import keras
+import keras
 
 from triggerkit.Stages.TrainableThreshold import TrainableThreshold
 from triggerkit.TriggerChain import TriggerChain

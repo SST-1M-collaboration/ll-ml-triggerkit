@@ -1,9 +1,9 @@
 """Protons and muons as extra negatives of the training stream, and the per-epoch rates of every type."""
 import numpy as np
 import pytest
+from backend_tools import batches_of
 
-tf = pytest.importorskip("tensorflow")
-from tensorflow import keras
+import keras
 
 from synthetic import N_PIX, write_ctapipe_h5
 from triggerkit.data import NsbSet, Simulation, TriggerDataset
@@ -28,9 +28,9 @@ def dataset(sim, **kw):
 def read(ds, *keys):
     out = {k: [] for k in ("label", *keys)}
     for features, label in ds:
-        out["label"].append(label.numpy().reshape(-1))
+        out["label"].append(np.asarray(label).reshape(-1))
         for k in keys:
-            out[k].append(features[k].numpy())
+            out[k].append(np.asarray(features[k]))
     return {k: np.concatenate(v) for k, v in out.items()}
 
 
@@ -111,13 +111,13 @@ class Linear(keras.Model):
 
 def stream(values, code):
     x = np.asarray(values, dtype="float32")[:, None]
-    return tf.data.Dataset.from_tensor_slices((x, {"particle": np.full(len(x), code)})).batch(50)
+    return batches_of((x, {"particle": np.full(len(x), code)}), 50)
 
 
 def test_rates_are_taken_at_the_cut_that_keeps_a_fraction_of_the_nsb(capsys):
     rng = np.random.default_rng(0)
     nsb, gamma = rng.normal(0, 1, 1000), rng.normal(3, 1, 1000)
-    val = stream(np.r_[nsb, gamma], 0).unbatch().take(1000).concatenate(stream(gamma, 1).unbatch()).batch(100)
+    val = batches_of((np.r_[nsb, gamma].astype("float32")[:, None], {"particle": np.r_[np.zeros(1000, int), np.ones(1000, int)]}), 100)      # the NSB (code 0), then the gammas (code 1)
     watch = {"proton": stream(rng.normal(1, 1, 1000), 2), "muon": stream(rng.normal(5, 1, 100), 3)}
     model = Linear()
     model(np.zeros((1, 1), "float32"))
@@ -145,7 +145,7 @@ def test_rates_without_nsb_do_nothing_and_check_the_fraction(capsys):
 
 def test_rates_skip_a_batch_every_event_of_which_was_dropped(capsys):
     full = stream(np.r_[np.random.default_rng(1).normal(0, 1, 100)], 0)
-    empty = tf.data.Dataset.from_tensor_slices((np.zeros((0, 1), "float32"), {"particle": np.zeros(0, dtype=int)})).batch(10)
+    empty = [(np.zeros((0, 1), "float32"), {"particle": np.zeros(0, dtype=int)})]
     model = Linear()
     model(np.zeros((1, 1), "float32"))
     cb = ParticleRates(full, {"proton": empty})                              # a watched source the upstream trigger dropped entirely

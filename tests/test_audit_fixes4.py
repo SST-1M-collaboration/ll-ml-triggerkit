@@ -6,6 +6,8 @@ import warnings
 import h5py
 import numpy as np
 import pytest
+from keras import ops
+import keras
 
 from synthetic import write_ctapipe_h5
 from triggerkit.Statistics.H5StatsWriter import H5StatsWriter
@@ -16,7 +18,6 @@ from triggerkit.Statistics.stats_file import StatsFile
 # ------------------------------------------------------------------------------------------------------------------------------ statistics: skipped files
 @pytest.fixture(scope="module")
 def stats_setup(tmp_path_factory):
-    pytest.importorskip("tensorflow")
     from triggerkit.TriggerChain import TriggerChain
     d = tmp_path_factory.mktemp("a4")
     gamma = [write_ctapipe_h5(d / f"g{i}.h5", n_events=20, seed=i, run=(100, 10)) for i in range(2)]      # 20 events and 1000 showers each
@@ -55,7 +56,7 @@ def test_a_file_that_cannot_be_opened_stops_the_run_before_any_event_is_read(sta
     from triggerkit.FileIO.FileOpenerCTAO import SimTelTFDataset
     chain, gamma, _, nsb, bad = stats_setup
     read = []
-    monkeypatch.setattr(SimTelTFDataset, "dataset", lambda self: read.append(1))
+    monkeypatch.setattr(SimTelTFDataset, "numpy_batches", lambda self: read.append(1))
     with pytest.raises(FileReadError, match="cannot be opened"):
         _stats(chain, tmp_path, "stop", sim=Simulation(gamma=[gamma[0], bad], nsb=NsbSet(nsb, n_simulated=30)), ignore_errors=False)
     assert not read and not list(tmp_path.glob("*.h5*"))                          # it failed at the end, once every event was read
@@ -214,36 +215,33 @@ def _threshold(**kw):
 
 
 def test_a_soft_threshold_decides_on_its_score_not_on_half():
-    tf = pytest.importorskip("tensorflow")
     from triggerkit.Stages.TrainableThreshold import chain_fired
-    inp = tf.keras.Input((1,))
-    model = tf.keras.Model(inp, _threshold(init_tau=1.0, temp=10.0, binary_output=False, comparison="ge")(inp))
-    out = model(tf.constant([[1.0], [0.5], [2.0]]), training=False)
-    assert (out.numpy()[:, 0] > 0.5).tolist() == [False, False, True]               # the old decision: the event at tau never fired with "ge"
+    inp = keras.Input((1,))
+    model = keras.Model(inp, _threshold(init_tau=1.0, temp=10.0, binary_output=False, comparison="ge")(inp))
+    out = model(ops.convert_to_tensor([[1.0], [0.5], [2.0]]), training=False)
+    assert (ops.convert_to_numpy(out)[:, 0] > 0.5).tolist() == [False, False, True]               # the old decision: the event at tau never fired with "ge"
     assert chain_fired(model, out).tolist() == [True, False, True]
 
 
 def test_an_or_of_soft_branches_fires_only_when_a_branch_does():
-    tf = pytest.importorskip("tensorflow")
     from triggerkit.Stages.OrMerge import OrMerge
     from triggerkit.Stages.TrainableThreshold import chain_fired
-    inp = tf.keras.Input((1,))
+    inp = keras.Input((1,))
     a, b = _threshold(init_tau=1.0, temp=1.0), _threshold(init_tau=1.0, temp=1.0)
-    model = tf.keras.Model(inp, OrMerge()([a(inp), b(inp)]))
-    out = model(tf.constant([[0.85], [1.5]]), training=False)
-    assert out.numpy()[0, 0] > 0.5                                                  # 1 - (1 - 0.46)^2 = 0.71: the soft OR passed 0.5
+    model = keras.Model(inp, OrMerge()([a(inp), b(inp)]))
+    out = model(ops.convert_to_tensor([[0.85], [1.5]]), training=False)
+    assert ops.convert_to_numpy(out)[0, 0] > 0.5                                                  # 1 - (1 - 0.46)^2 = 0.71: the soft OR passed 0.5
     assert chain_fired(model, out).tolist() == [False, True]                        # with no branch above its threshold
 
 
 # ------------------------------------------------------------------------------------------------------------------------------ models and data
 def test_a_time_window_that_does_not_fit_is_refused():
-    tf = pytest.importorskip("tensorflow")
     from triggerkit.models.boards import patch_geometry
     from triggerkit.models.layers import ScatterToBoards, ScatterToGrid
     for cls in (ScatterToGrid, ScatterToBoards):
         with pytest.raises(ValueError, match="does not fit in the 50 samples"):
-            cls.from_geometry(patch_geometry(), time_skip=16, time_window=50)(tf.zeros((1, 432, 50)))       # it kept 34 samples
-        assert cls.from_geometry(patch_geometry(), time_skip=16, time_window=50)(tf.zeros((1, 432, 82))).shape[1] == 50
+            cls.from_geometry(patch_geometry(), time_skip=16, time_window=50)(ops.zeros((1, 432, 50)))       # it kept 34 samples
+        assert cls.from_geometry(patch_geometry(), time_skip=16, time_window=50)(ops.zeros((1, 432, 82))).shape[1] == 50
 
 
 def _opener():
@@ -252,12 +250,11 @@ def _opener():
 
 
 def test_two_iterators_open_at_once_each_get_their_whole_quota(tmp_path):
-    tf = pytest.importorskip("tensorflow")
     from triggerkit.FileIO.FileOpenerCTAO import SimTelTFDataset, SimTelTFDatasetConfig
     gamma = [write_ctapipe_h5(tmp_path / f"g{i}.h5", n_events=8, seed=i) for i in range(3)]
     cfg = SimTelTFDatasetConfig(load_ram=False, batch_size=1, repeat=False, max_gamma_samples_total=10, shuffle_files=False, interleave_files=False)
     reader = SimTelTFDataset(gamma_files=gamma, nsb_files=[], opener_cls=_opener(), config=cfg)
-    ds = reader.dataset()
+    ds = reader.numpy_batches()
     first, second = iter(ds), iter(ds)
     n_first = sum(1 for _ in zip(range(3), first))                                  # the training epoch has started ...
     n_second = sum(1 for _ in second)                                               # ... when a callback reads a sample
@@ -267,7 +264,6 @@ def test_two_iterators_open_at_once_each_get_their_whole_quota(tmp_path):
 
 
 def test_a_pass_that_gives_nothing_ends_the_stream_instead_of_looping(tmp_path):
-    pytest.importorskip("tensorflow")
     from triggerkit.FileIO.FileOpenerCTAO import SimTelTFDataset, SimTelTFDatasetConfig
     bad = tmp_path / "bad.h5"
     bad.write_bytes(b"not an hdf5 file")
@@ -277,30 +273,25 @@ def test_a_pass_that_gives_nothing_ends_the_stream_instead_of_looping(tmp_path):
     try:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            assert list(ds.dataset()) == []
+            assert list(ds.numpy_batches()) == []
     finally:
         faulthandler.cancel_dump_traceback_later()
     assert any("gave no event" in str(w.message) for w in caught)
 
 
 def test_rows_that_are_not_turned_keep_their_pixels_whatever_the_first_rotation():
-    tf = pytest.importorskip("tensorflow")
-    from triggerkit.data import TriggerDataset
+    from triggerkit.data.keras_dataset import rotate
     from triggerkit.data.simulation import PARTICLES
-    ds = TriggerDataset.__new__(TriggerDataset)
-    ds.seed = 1
-    ds._rotation_index = np.stack([np.roll(np.arange(432), 1), np.roll(np.arange(432), 2)])                 # (120, 240): no 0 first
-    ds._pixel_rotation_index = np.stack([np.roll(np.arange(1296), 1), np.roll(np.arange(1296), 2)])
-    ds._real_noise = lambda: None
+    patches = np.stack([np.roll(np.arange(432), 1), np.roll(np.arange(432), 2)])                            # (120, 240): no 0 first
+    pixels = np.stack([np.roll(np.arange(1296), 1), np.roll(np.arange(1296), 2)])
     wf = np.tile(np.arange(432, dtype=np.uint16)[None, None, :, None], (8, 1, 1, 2))
-    feats = {"waveform": tf.constant(wf), "particle": tf.constant([PARTICLES["nsb"]] * 4 + [PARTICLES["gamma"]] * 4, tf.int32)}
-    out, _ = next(iter(ds._rotate_gammas(tf.data.Dataset.from_tensors((feats, tf.zeros(8, tf.int32))))))
-    turned = out["waveform"].numpy()
+    feats = {"waveform": wf.copy(), "particle": np.array([PARTICLES["nsb"]] * 4 + [PARTICLES["gamma"]] * 4, np.int32)}
+    out, _ = rotate(patches, pixels, every_row=False)(feats, np.zeros(8, np.int32), np.random.default_rng(1))
+    turned = np.asarray(out["waveform"])
     assert np.array_equal(turned[:4], wf[:4])                                       # the NSB was turned by the first rotation
     assert all(not np.array_equal(turned[i], wf[i]) for i in range(4, 8))
 
 
-# ------------------------------------------------------------------------------------------------------------------------------ file I/O and tools
 def test_next_after_the_last_event_keeps_stopping(tmp_path):
     from triggerkit.FileIO.FileOpenerCTAOHDF5 import FileOpenerCTAOHDF5
     fo = FileOpenerCTAOHDF5(write_ctapipe_h5(tmp_path / "g.h5", n_events=3))

@@ -2,9 +2,6 @@
 import h5py
 import numpy as np
 import pytest
-
-tf = pytest.importorskip("tensorflow")
-
 from synthetic import N_PIX, write_ctapipe_h5, write_real_raw_h5
 from triggerkit.Statistics.stats_file import StatsFile
 from triggerkit.TriggerChain import TriggerChain
@@ -36,8 +33,8 @@ def dataset(gamma, real_noise, **kw):
 def collect(ds):
     out = {"wf": [], "ts": [], "label": [], "event_id": []}
     for features, label in ds:
-        out["wf"].append(features["waveform"].numpy()); out["ts"].append(features["true_signal"].numpy())
-        out["label"].append(label.numpy().reshape(-1)); out["event_id"].append(features["event_id"].numpy())
+        out["wf"].append(np.asarray(features["waveform"])); out["ts"].append(np.asarray(features["true_signal"]))
+        out["label"].append(np.asarray(label).reshape(-1)); out["event_id"].append(np.asarray(features["event_id"]))
     return {k: np.concatenate(v) for k, v in out.items()}
 
 

@@ -6,7 +6,7 @@ move between the two views; they have no weight, they are a reshape, and the exp
 * :class:`FoldCells`: ``(B, T, P, C) -> (B * P, T, C)``, every cell of the grid becomes its own time series.
 * :class:`UnfoldCells`: ``(B * P, C) -> (B, P, C)``, the inverse once the time axis is gone.
 
-Needs ``tensorflow``; the quantized layers themselves (``hgq``, ``keras_hexagdly``) are in the example. Importing this module is what lets Keras load a saved quantized model.
+Written with ``keras.ops`` (any Keras backend); the quantized layers themselves (``hgq``, ``keras_hexagdly``) are in the example. Importing this module is what lets Keras load a saved quantized model.
 """
 from __future__ import annotations
 

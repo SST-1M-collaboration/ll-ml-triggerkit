@@ -1,7 +1,7 @@
-"""Batches for ``model.fit`` without ``tf.data``: a :class:`keras.utils.PyDataset` over the events of a split held in RAM, numpy only.
+"""The batches of ``model.fit``: :class:`keras.utils.PyDataset` loaders over the events of a split, numpy only.
 
-EXPLORATORY (branch ``keras-pure``): a backend-agnostic triggerkit. Keras feeds a ``PyDataset`` to the model under any backend (TensorFlow, JAX,
-PyTorch), and the batches are built with numpy. :func:`train_val_batches` gives the batches of a :class:`TriggerDataset`: a window that does not depend on the event (cut by the reader), gamma, NSB and the extra event types (protons, muons) with
+Keras feeds a ``PyDataset`` to the model under any backend (TensorFlow, JAX, PyTorch), and the batches are built with numpy: triggerkit has no ``tf.data``
+pipeline. :func:`train_val_batches` gives the batches of a :class:`TriggerDataset`: a window that does not depend on the event (cut by the reader), gamma, NSB and the extra event types (protons, muons) with
 their weights, the NSB roll, the gamma rotations, the n_pe channels, the per-board labels, the truth maps, a real noise, a gate (``gated_by``) and a
 window aligned on an upstream trigger (:class:`SelectedBatches`: the events that pass are selected again at every epoch), and a split too large for
 the memory, read from the files as the training goes (``load_ram=False``, :class:`StreamBatches`).
@@ -46,10 +46,55 @@ def nsb_roll(features, label, rng):
     return roll_rows(features, rows, rng.integers(0, features["waveform"].shape[2], size=rows.size)), label
 
 
-class NumpyBatches(keras.utils.PyDataset):
+class BatchArray(np.ndarray):
+    """A numpy array of a batch, with the ``.numpy()`` a tensor has: a script written for tensors (``features["waveform"].numpy()``) reads the batches of
+    the loaders unchanged. A view of the array, nothing is copied."""
+
+    def numpy(self):
+        return np.asarray(self)
+
+
+def _batch_arrays(features, label):
+    """The arrays of a batch as :class:`BatchArray` views."""
+    return {key: np.asarray(value).view(BatchArray) for key, value in features.items()}, np.asarray(label).view(BatchArray)
+
+
+class _Views:
+    """What every loader of this module shares: other views of the same batches (``map``), their first batches (``take``), and the calls of a ``tf.data``
+    pipeline that have nothing to do here (``prefetch``, ``cache``), so that a script written for one still runs."""
+
+    def prefetch(self, *args, **kwargs):
+        """Nothing to do (the loaders read ahead by themselves): the loader itself."""
+        return self
+
+    def cache(self, *args, **kwargs):
+        """Nothing to do: the loader itself."""
+        return self
+
+    def map(self, function, num_parallel_calls=None, **ignored):
+        """A VIEW of the same batches with ``function(features, label)`` applied last to each of them: the ``dataset.map(function)`` of a ``tf.data`` pipeline,
+        on numpy batches (``num_parallel_calls`` and the other options of ``tf.data`` are accepted and ignored; ``function`` gets what the loader gives: ``(features dict, label)``, or the output of a ``pack`` given before). The events are not
+        copied. A view is read on its own: it keeps the order (and, for a selected split, the selection) it has when it is made, whatever the epochs of the
+        loader it comes from; a view of a streamed split opens the files again when it is read. Typical use: one loader for ``fit``, and views with other
+        targets for the callbacks that score a few batches (``ExactMetrics``, ``ParticleRates``)."""
+        import copy
+        import threading
+
+        view = copy.copy(self)
+        view.transforms = tuple(self.transforms) + ((lambda features, label, rng: function(features, label)),)
+        if hasattr(view, "_lock"):                          # a streamed loader: the view has its own stream
+            view._lock, view._stream, view._served = threading.Lock(), None, 0
+        return view
+
+    def take(self, n):
+        """The first ``n`` batches, as a generator."""
+        return (self[i] for i in range(min(len(self), int(n))))
+
+
+class NumpyBatches(_Views, keras.utils.PyDataset):
     """The batches of one split: ``features`` ``{name: (N, ...) array}`` and ``labels`` ``(N,)``, cut in batches of ``batch_size`` events.
 
-    ``drop_remainder`` (default): only full batches, the last, short one is dropped (what the ``tf.data`` path does when it cuts a window). ``shuffle``: a new random order of ALL the events at every epoch
+    ``drop_remainder`` (default): only full batches, the last, short one is dropped (what a cut window asks for: a compiled model wants batches of one size). ``shuffle``: a new random order of ALL the events at every epoch
     (drawn from ``seed`` and the epoch number, so a run is reproducible); without it the events come in the order of the arrays, the same at every pass,
     and the transforms draw the same numbers at every pass (a validation).
     """
@@ -93,7 +138,7 @@ class NumpyBatches(keras.utils.PyDataset):
         else:
             rows = np.sort(self._order[start:start + self.batch_size])                          # sorted: one pass through the memory, the batch is the same set
             features = {key: value[rows] for key, value in self.features.items()}
-        out = features, self.labels[rows].copy()
+        out = _batch_arrays(features, self.labels[rows].copy())
         rng = np.random.default_rng([self.seed, self.epoch, index])
         for transform in self.transforms:
             out = transform(*out, rng)
@@ -143,6 +188,8 @@ class SelectedBatches(NumpyBatches):
         survivors = np.flatnonzero(self._selection[0])
         self.n_selected = int(survivors.size)
         self._order = np.random.default_rng([self.seed, self.epoch]).permutation(survivors) if self.shuffle else survivors
+        if (self.n_selected < self.batch_size) if self.drop_remainder else (self.n_selected == 0):
+            raise ValueError(f"{self.n_selected} of the {n} event(s) of the split pass the selection: they do not fill one batch of {self.batch_size}")
 
     def __len__(self):
         return len(self._order) // self.batch_size if self.drop_remainder else -(-len(self._order) // self.batch_size)
@@ -165,14 +212,14 @@ class SelectedBatches(NumpyBatches):
                 if "true_signal" in features:
                     features["true_signal"] = _crop(features["true_signal"], start[rows], length)
             features["t_trig"], features["window_start"] = t_trig[rows].copy(), start[rows].copy()
-        out = features, self.labels[rows].copy()
+        out = _batch_arrays(features, self.labels[rows].copy())
         rng = np.random.default_rng([self.seed, self.epoch, index])
         for transform in self.transforms:
             out = transform(*out, rng)
         return out
 
 
-class StreamBatches(keras.utils.PyDataset):
+class StreamBatches(_Views, keras.utils.PyDataset):
     """The batches of a split read from the files as the training goes (``load_ram=False``): nothing is kept in memory but the batches being read.
 
     ``reader.numpy_batches()`` gives the events of a pass (its own shuffle buffer, caps and NSB roll); with ``select`` (a gate, an upstream trigger, see
@@ -264,13 +311,14 @@ class StreamBatches(keras.utils.PyDataset):
                 raise RuntimeError("the stream gave no batch in a whole pass")
             self._served += 1
             position = self._served
+        out = _batch_arrays(*out)
         rng = np.random.default_rng([int(self.reader.cfg.seed), self.epoch, position])
         for transform in self.transforms:
             out = transform(*out, rng)
         return out
 
 
-class SampleBatches(keras.utils.PyDataset):
+class SampleBatches(_Views, keras.utils.PyDataset):
     """Batches of the samples ``(features dict, target)`` a generator function gives one at a time (a set too large for the memory): ``samples()`` is called
     for every pass. ``shuffle_buffer``: the samples are shuffled in a buffer of that size, a new draw at every pass. The last batch can be short.
 
@@ -335,6 +383,7 @@ class SampleBatches(keras.utils.PyDataset):
             out = next(self._stream)
             self._served += 1
             position = self._served
+        out = _batch_arrays(out[0], out[1])
         rng = np.random.default_rng([self.seed, self.epoch, position])
         for transform in self.transforms:
             out = transform(*out, rng)
@@ -480,7 +529,7 @@ def true_signal_float32(features, label, rng):
 
 def _transforms(dataset, training, pack, roll=True):
     """The steps of ``TriggerDataset._dataset`` after the reader, in its order, as numpy transforms. ``roll=False``: the NSB roll is done before (a selection)."""
-    steps = [nsb_roll] if dataset.nsb_roll and roll else []                 # the reader's own step in the tf.data path: before everything else
+    steps = [nsb_roll] if dataset.nsb_roll and roll else []                 # first: the roll is on the events as they are read
     if "true_signal" in dataset.targets:
         steps.append(true_signal_float32)
     steps.append(particle_codes)                                             # the codes of the reader's labels, before they become binary
@@ -497,11 +546,11 @@ def _transforms(dataset, training, pack, roll=True):
 
 def train_val_batches(dataset, *, pack: Optional[Transform] = None, **kwargs) -> Tuple[NumpyBatches, Optional[NumpyBatches]]:
     """``(train, val)`` :class:`NumpyBatches` of a :class:`~triggerkit.data.dataset.TriggerDataset`: the same files, events, caps, window and labels as
-    ``train_val_datasets()``, read once into RAM, without ``tf.data``. ``pack`` is applied last to every batch (the model's inputs and targets).
+    ``TriggerDataset`` describes (what ``TriggerDataset.train_val_datasets()`` returns). ``pack`` is applied last to every batch (the model's inputs and targets).
     ``kwargs`` go to ``PyDataset`` (``workers``, ``use_multiprocessing``, ``max_queue_size``). ``val`` is ``None`` without validation files.
 
-    The random draws (the order of an epoch, the NSB rolls, the rotations) are numpy's, not TensorFlow's: the same statistics as the ``tf.data`` path, not the
-    same numbers. The training is shuffled over the WHOLE split at every epoch (the ``tf.data`` path shuffles in a buffer of 10 000 events).
+    The random draws (the order of an epoch, the NSB rolls, the rotations) are numpy's, seeded by ``dataset.seed``. A training read from RAM is shuffled over the
+    WHOLE split at every epoch; a streamed one in the reader's buffer (``sample_shuffle_buffer``).
     """
     train_files, val_files = dataset.split_files()
     extra = dataset.split_extra_files()
@@ -540,17 +589,18 @@ def train_val_batches(dataset, *, pack: Optional[Transform] = None, **kwargs) ->
 
 
 def first_batches(dataset, n):
-    """The first ``n`` batches of a loader, whatever it is: a numpy loader of this module (indexed), or anything with ``take(n)`` (a ``tf.data`` dataset)."""
-    if hasattr(dataset, "take"):
-        return dataset.take(n)
-    return (dataset[i] for i in range(min(len(dataset), int(n))))
+    """The first ``n`` batches of ``dataset``, as a generator: a loader of this module (indexed), or any iterable of batches (a list, a generator)."""
+    if hasattr(dataset, "__getitem__") and hasattr(dataset, "__len__"):
+        return (dataset[i] for i in range(min(len(dataset), int(n))))
+    import itertools
+
+    return itertools.islice(iter(dataset), int(n))
 
 
 def watch_batches(dataset, *, pack: Optional[Transform] = None, **kwargs) -> Dict[str, Any]:
-    """``{name: batches}`` of the watched sources of a :class:`~triggerkit.data.dataset.TriggerDataset` (``watch=``), without ``tf.data``: ``(features, label)``
+    """``{name: batches}`` of the watched sources of a :class:`~triggerkit.data.dataset.TriggerDataset` (``watch=``): ``(features, label)``
     batches with ``features["particle"]`` = the type code, read like the validation gammas (no shuffling, no NSB, no roll), brought to their window like the
-    training sources (an upstream trigger drops what it does not fire on). The last batch can be short. ``pack`` is applied last. What
-    ``TriggerDataset.watch_datasets()`` gives as ``tf.data``."""
+    training sources (an upstream trigger drops what it does not fire on). The last batch can be short. ``pack`` is applied last."""
     from triggerkit.data.simulation import PARTICLES
     from triggerkit.FileIO.FileOpenerCTAO import SimTelTFDataset
 

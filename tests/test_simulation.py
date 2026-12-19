@@ -1,9 +1,6 @@
 """``Simulation`` (the files of each event type and their totals) and ``TriggerDataset`` reading several types."""
 import numpy as np
 import pytest
-
-tf = pytest.importorskip("tensorflow")
-
 from synthetic import N_PIX, write_ctapipe_h5
 from triggerkit.data import PARTICLES, NsbSet, Simulation, Source, TriggerDataset, Watch, read_n_simulated
 
@@ -104,9 +101,9 @@ def dataset(sim, **kw):
 def collect(ds):
     particle, label = [], []
     for features, lab in ds:
-        assert features["waveform"].numpy().reshape(-1, N_PIX, 50).shape[0] == features["particle"].shape[0]
-        particle.append(features["particle"].numpy())
-        label.append(lab.numpy().reshape(-1))
+        assert np.asarray(features["waveform"]).reshape(-1, N_PIX, 50).shape[0] == features["particle"].shape[0]
+        particle.append(np.asarray(features["particle"]))
+        label.append(np.asarray(lab).reshape(-1))
     return np.concatenate(particle), np.concatenate(label)
 
 

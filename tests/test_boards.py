@@ -1,8 +1,8 @@
 """Per-board camera split: splitter, ScatterToBoards layer, per-board labels."""
 import numpy as np
+from keras import ops
 import pytest
 
-tf = pytest.importorskip("tensorflow")
 
 from synthetic import N_PIX, write_ctapipe_h5
 from triggerkit.camera import sst1m
@@ -51,7 +51,7 @@ def test_board_neighbours_match_the_camera(splitter):
 def test_scatter_to_boards_matches_the_splitter(splitter):
     layer = ScatterToBoards.from_geometry(patch_geometry())
     x = np.random.default_rng(0).random((2, N_PIX, 6)).astype("float32")
-    out = layer(x).numpy()
+    out = ops.convert_to_numpy(layer(x))
     assert out.shape == (2 * 3, 6, 19, 14, 1)
     for b in range(2):
         for t in range(6):
@@ -68,7 +68,7 @@ def test_board_k_of_the_layer_is_board_k_of_the_labels():
     for k in range(3):
         x = np.zeros((1, N_PIX, 1), "float32")
         x[0, own[k], 0] = 1.0
-        per_board = layer(x).numpy().sum(axis=(1, 2, 3, 4))                  # signal seen by each board
+        per_board = ops.convert_to_numpy(layer(x)).sum(axis=(1, 2, 3, 4))                  # signal seen by each board
         for j, board in enumerate(sst1m.BOARDS):
             patch_ids, _ = sst1m.board_patches(board)
             assert per_board[j] == own[k, patch_ids].sum()                  # own patches + its overlap with k
@@ -80,23 +80,23 @@ def test_scatter_to_boards_time_window_and_config_roundtrip():
     x = np.random.default_rng(1).random((2, N_PIX, 8)).astype("float32")
     again = ScatterToBoards.from_config(layer.get_config())
     assert layer(x).shape == (6, 3, 19, 14, 1)
-    np.testing.assert_array_equal(layer(x).numpy(), again(x).numpy())
+    np.testing.assert_array_equal(ops.convert_to_numpy(layer(x)), ops.convert_to_numpy(again(x)))
 
 
 def test_unfold_and_board_max():
-    x = tf.reshape(tf.range(12, dtype=tf.float32), (6, 2))      # 2 events x 3 boards, 2 features
+    x = ops.reshape(ops.arange(12, dtype="float32"), (6, 2))      # 2 events x 3 boards, 2 features
     unfolded = UnfoldBoards(3)(x)
     assert unfolded.shape == (2, 3, 2)
-    np.testing.assert_array_equal(unfolded[1, 2].numpy(), x[5].numpy())
-    np.testing.assert_array_equal(BoardMax()(unfolded).numpy(), [[4, 5], [10, 11]])
+    np.testing.assert_array_equal(np.asarray(unfolded[1, 2]), np.asarray(x[5]))
+    np.testing.assert_array_equal(ops.convert_to_numpy(BoardMax()(unfolded)), [[4, 5], [10, 11]])
 
 
 def test_board_scores_train_with_the_pairwise_auc_loss():
     from triggerkit.training.losses import PairwiseAUCLossMulti
     from triggerkit.training.metrics import PerFilterPairwiseAUCMetric
-    scores = tf.constant([[[1.0], [0.0], [0.0]], [[0.0], [0.0], [0.0]]])      # (B=2, boards=3, F=1)
-    labels = tf.constant([[1, 0, 0], [0, 0, 0]])
-    flat = tf.reshape(scores, (6, 1))
+    scores = ops.convert_to_tensor([[[1.0], [0.0], [0.0]], [[0.0], [0.0], [0.0]]])      # (B=2, boards=3, F=1)
+    labels = ops.convert_to_tensor([[1, 0, 0], [0, 0, 0]])
+    flat = ops.reshape(scores, (6, 1))
     assert float(PairwiseAUCLossMulti(1.0)(labels, scores)) == pytest.approx(float(PairwiseAUCLossMulti(1.0)(labels, flat)))
     metric = PerFilterPairwiseAUCMetric(1, column=0)
     metric.update_state(labels, scores)
@@ -113,9 +113,9 @@ def test_board_labels_follow_the_p_e_of_the_boards_own_patches(tmp_path):
     train_ds, _ = ds.train_val_datasets()
     n_gamma = n_nsb = 0
     for features, label in train_ds:
-        label = label.numpy()
+        label = np.asarray(label)
         assert label.shape[1:] == (3,)
-        n_pe = features["true_image"].numpy() @ own.T
+        n_pe = np.asarray(features["true_image"]) @ own.T
         np.testing.assert_array_equal(label, (n_pe >= 20.0).astype(label.dtype))   # gamma-only: NSB image is all 0
         n_gamma += (label.sum(axis=1) > 0).sum()
         n_nsb += (label.sum(axis=1) == 0).sum()

@@ -1,9 +1,6 @@
 """Time alignment: ``Window`` around a trigger, ``Aligner`` (on the fly), sources already aligned, the plan of a ``Simulation``."""
 import numpy as np
 import pytest
-
-tf = pytest.importorskip("tensorflow")
-
 from synthetic import N_PIX, write_ctapipe_h5
 from triggerkit.TriggerChain import TriggerChain
 from triggerkit.alignment import Aligner, Window, crop_fixed, crop_given, plan_sources
@@ -205,8 +202,8 @@ def dataset(files82, upstream, made_by=dict(trigger="digital_sum", threshold=TAU
 def batches(ds):
     out = {"wf": [], "label": [], "t_trig": [], "start": []}
     for features, label in ds:
-        out["wf"].append(features["waveform"].numpy()); out["label"].append(label.numpy().reshape(-1))
-        out["t_trig"].append(features["t_trig"].numpy()); out["start"].append(features["window_start"].numpy())
+        out["wf"].append(np.asarray(features["waveform"])); out["label"].append(np.asarray(label).reshape(-1))
+        out["t_trig"].append(np.asarray(features["t_trig"])); out["start"].append(np.asarray(features["window_start"]))
     return {k: np.concatenate(v) for k, v in out.items()}
 
 
@@ -257,8 +254,8 @@ def test_watched_sources_follow_their_own_rule(files82, upstream):
 def batches_with_particle(ds):
     out = {"wf": [], "particle": [], "t_trig": []}
     for features, _ in ds:
-        out["wf"].append(features["waveform"].numpy()); out["particle"].append(features["particle"].numpy())
-        out["t_trig"].append(features["t_trig"].numpy())
+        out["wf"].append(np.asarray(features["waveform"])); out["particle"].append(np.asarray(features["particle"]))
+        out["t_trig"].append(np.asarray(features["t_trig"]))
     return {k: np.concatenate(v) for k, v in out.items()}
 
 

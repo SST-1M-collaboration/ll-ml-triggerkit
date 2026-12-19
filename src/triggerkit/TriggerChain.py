@@ -754,7 +754,7 @@ class TriggerChain:
         return ((wf, ped) if expects_baseline else wf), label
 
     print("Loading training and validation datasets into memory...")
-    # The numpy loader (a keras.utils.PyDataset), under every backend: nothing here needs TensorFlow or tf.data.
+    # The numpy loader (a keras.utils.PyDataset), under every backend: numpy batches.
     from triggerkit.data.keras_dataset import train_val_batches
 
     train_ds_waveform, val_ds_waveform = train_val_batches(dataset, pack=pack_numpy)
@@ -1369,7 +1369,7 @@ class TriggerChain:
         n_samples = wf.shape[-1]
         if n_samples is not None:
             shift = max(-n_samples, min(n_samples, shift))
-        # numpy: the batch is a numpy array (the statistics read their batches without tf.data)
+        # numpy: the batch is a numpy array 
         if shift > 0:
             return np.concatenate([np.repeat(wf[:, :, 0:1], shift, axis=2), wf[:, :, :-shift]], axis=2)
         s = -shift
@@ -1692,7 +1692,7 @@ class TriggerChain:
             file_offset = len(all_files)
             all_files.extend(stats_dataset.file_list)
             condition_idx = writer.condition_index(condition) if condition is not None else NO_CONDITION
-            # numpy batches read from a background thread (no tf.data): the files are read while the chain scores the previous batch
+            # numpy batches read from a background thread: the files are read while the chain scores the previous batch
             group_events = 0
             for i_batch, (features, label) in enumerate(prefetch_batches(stats_dataset.numpy_batches())):
                 wf0, ped0, y, extra_np = base_pack(features, label)
@@ -2038,7 +2038,7 @@ class TriggerChain:
             return (wf, ped), y, extra
         return wf, y, extra
 
-    # numpy batches read from a background thread (no tf.data)
+    # numpy batches read from a background thread
     dataset_nsb = (pack(features, label) for features, label in prefetch_batches(stats_dataset_nsb.numpy_batches()))
     # Estimate the pre-threshold score distribution on NSB events and
     # set tau so that P(score>tau) ~= target_rate_hz * window_size.
@@ -2193,7 +2193,7 @@ class TriggerChain:
             return (wf, ped), y
         return wf, y
 
-    # numpy batches read from a background thread (no tf.data)
+    # numpy batches read from a background thread
     ds = (pack(features, label) for features, label in prefetch_batches(ds_src.numpy_batches()))
 
     # One model -> the list of per-branch pre-threshold scores.
@@ -2568,7 +2568,7 @@ class TriggerChain:
     #         wf_out = stage.execute(wf, baseline=pedestal_per_sample_list_telescope[i])
     #         wf_list_next.append(wf_out)
     #     wf_list_result.append(wf_list_next)
-    # new version using tensorflow model prediction
+    # new version using the model prediction
     # prepare input tensors
 
     def _pedestal_to_baseline(pedestal, n_pixels, n_samples):

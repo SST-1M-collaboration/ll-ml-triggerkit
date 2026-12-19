@@ -1,8 +1,6 @@
 import warnings
 
 import pytest
-
-pytest.importorskip("tensorflow")
 from triggerkit.data.dataset import TriggerDataset
 
 
@@ -75,7 +73,7 @@ def test_gamma_rotations_are_validated():
 
 def test_rotated_gammas_are_a_pixel_permutation_of_every_map_and_the_nsb_is_untouched():
     import numpy as np
-    import tensorflow as tf
+    from triggerkit.data.keras_dataset import rotate
 
     d = ds(3, gamma_rotations=(0, 120, 240))
     rng = np.random.default_rng(0)
@@ -83,12 +81,12 @@ def test_rotated_gammas_are_a_pixel_permutation_of_every_map_and_the_nsb_is_unto
     wf = rng.integers(0, 200, (B, 1, P, T)).astype(np.float32)
     true_image = rng.random((B, P)).astype(np.float32)
     particle = np.r_[np.ones(B // 2), np.zeros(B // 2)].astype(np.int32)
-    feats = {"waveform": wf, "pedestal": rng.random((B, P)).astype(np.float32), "true_image": true_image, "particle": particle}
-    out, _ = next(iter(d._rotate_gammas(tf.data.Dataset.from_tensors((feats, particle)))))
+    feats = {"waveform": wf.copy(), "pedestal": rng.random((B, P)).astype(np.float32), "true_image": true_image.copy(), "particle": particle}
+    out, _ = rotate(d._rotation_index, d._pixel_rotation_index, every_row=False)(feats, particle, np.random.default_rng(1))
     table = d._rotation_index
     used = set()
     for b in range(B):
-        w, t = out["waveform"].numpy()[b, 0], out["true_image"].numpy()[b]
+        w, t = out["waveform"][b, 0], out["true_image"][b]
         if particle[b] == 0:
             assert np.array_equal(w, wf[b, 0]) and np.array_equal(t, true_image[b])         # the NSB is not rotated
             continue

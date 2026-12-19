@@ -31,7 +31,7 @@ class ExactMetrics(keras.callbacks.Callback):
 
     Parameters
     ----------
-    train_ds, val_ds : batches or None (a numpy loader of ``triggerkit.data.keras_dataset``, or a ``tf.data.Dataset``)
+    train_ds, val_ds : batches or None (a loader of ``triggerkit.data.keras_dataset``, or any iterable of batches)
         Batches ``(inputs, targets)``; ``targets[output]`` is the hard 0/1 label, ``(B, 1)``, and ``targets[zone_key]``, when present, the flag "in the n_pe zone".
         ``None`` leaves that split out.
     batches : int

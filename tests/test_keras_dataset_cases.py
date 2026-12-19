@@ -6,7 +6,6 @@ from collections import Counter
 import numpy as np
 import pytest
 
-pytest.importorskip("tensorflow")
 from synthetic import write_ctapipe_h5, write_real_raw_h5
 from triggerkit.cascade import Fixed, Full
 from triggerkit.data import NsbSet, RealNoise, Simulation, TriggerDataset

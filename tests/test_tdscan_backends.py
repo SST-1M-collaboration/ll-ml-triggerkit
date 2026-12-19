@@ -48,7 +48,7 @@ for reduce in ("sum", "max", "or", "msb_or"):
         integer = numpy(q.call_quantized(codes))
         np.testing.assert_array_equal(integer, q.call_quantized_numpy(codes), err_msg=f"integer {reduce} {eps_xy} {eps_t}")
         np.testing.assert_array_equal(numpy(q(codes, training=False)), integer)
-        f.kernel_rings.assign(q.kernel_rings.numpy())
+        f.kernel_rings.assign(ops.convert_to_numpy(q.kernel_rings))
         np.testing.assert_allclose(integer, numpy(f(codes)), atol=1e-4)
         np.testing.assert_allclose(numpy(q(codes, training=True)), integer, atol=1e-4)      # weights on the grid: the training forward is the integer one
         checks += 1
@@ -72,13 +72,13 @@ deployed = layer("max", eps_t=2, filters=1, quantize_step={"input": "UQ4.0", "ri
 assert (deployed.quantize_step["convolution_accumulator"], deployed.quantize_step["temporal_accumulator"]) == ("SQ6.7", "SQ9.7")
 
 # the weights travel: flat lists, the name of the stage, the config
-assert len(q.get_flat_weights()) == len(q.get_flat_quantized_weights()) == q.kernel_rings.numpy().size
+assert len(q.get_flat_weights()) == len(q.get_flat_quantized_weights()) == ops.convert_to_numpy(q.kernel_rings).size
 again = TDSCAN.from_config(q.get_config())
 assert again.neighbor_reduce == q.neighbor_reduce and again.quantize_step == q.quantize_step and isinstance(q.stage_name(), str)
 flat = np.asarray(q.get_flat_weights(), np.float32).reshape(q.kernel_rings.shape)
 other = layer("msb_or", 2, 1, quantize_step={"input": "UQ4.0", "ring_weights": "SQ3.2"})
 other.set_weights_from_params(True, ring_weights=flat)
-np.testing.assert_array_equal(other.kernel_rings.numpy(), q.kernel_rings.numpy())
+np.testing.assert_array_equal(ops.convert_to_numpy(other.kernel_rings), ops.convert_to_numpy(q.kernel_rings))
 
 # training: gradients reach the weights through every reduction (straight-through for the OR), the regularizer adds its penalty, the model is saved and loaded
 for reduce in ("sum", "max", "or", "msb_or"):
@@ -86,10 +86,10 @@ for reduce in ("sum", "max", "or", "msb_or"):
     stage = TDSCAN(getTDSCANNeighbors(1, "DigiCam", N), eps_t=1, eps_xy=1, filters=2, input_geometry=geometry, neighbor_reduce=reduce,
                    quantize_step={"input": "UQ4.0", "ring_weights": "SQ3.4"}, mean_penalty_lambda=0.1, std_penalty_lambda=0.1, std_penalty_target=0.5)
     model = keras.Model(inputs, ops.max(stage(inputs), axis=(1, 2)))
-    before = stage.kernel_rings.numpy().copy()
+    before = ops.convert_to_numpy(stage.kernel_rings).copy()
     model.compile(optimizer=keras.optimizers.SGD(1e-3), loss="mse")
     history = model.fit(codes, np.zeros((2, 2), np.float32), epochs=2, batch_size=2, verbose=0).history
-    assert np.isfinite(history["loss"]).all() and not np.array_equal(before, stage.kernel_rings.numpy()), reduce
+    assert np.isfinite(history["loss"]).all() and not np.array_equal(before, ops.convert_to_numpy(stage.kernel_rings)), reduce
     with tempfile.TemporaryDirectory() as folder:
         path = os.path.join(folder, "m.keras")
         model.save(path)

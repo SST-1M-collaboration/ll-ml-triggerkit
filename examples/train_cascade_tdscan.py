@@ -20,7 +20,8 @@ os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
 os.environ.setdefault("TF_ENABLE_ONEDNN_OPTS", "0")
 
 import numpy as np
-import tensorflow as tf
+import keras
+from keras import ops
 
 from triggerkit import training
 from triggerkit.TriggerChain import TriggerChain
@@ -76,7 +77,7 @@ def main():
     parser.add_argument("--output", default="cascade_tdscan")
     args = parser.parse_args()
     gamma, nsb = sorted(glob.glob(args.gamma_glob)), sorted(glob.glob(args.nsb_glob))
-    tf.keras.utils.set_random_seed(SEED)
+    keras.utils.set_random_seed(SEED)
     stage2_config = dict(eps_xy=args.eps_xy, eps_t=args.eps_t, **FRONT_END)
     name2 = f"TDSCAN eps_xy={args.eps_xy} eps_t={args.eps_t}"
 
@@ -87,13 +88,13 @@ def main():
     # --- stage 2: trained on what stage 1 fires on --------------------------------
     stage2, h = tdscan(gamma, nsb, filters=N_FILTERS, **stage2_config)
     score = h["threshold"].input                                     # (B, N_FILTERS)
-    best_of = tf.keras.layers.Lambda(lambda s: tf.reduce_max(s, axis=-1))(score)
+    best_of = keras.layers.Lambda(lambda s: ops.max(s, axis=-1))(score)
     init_tau, temp, _, _ = training.calibrate_tau(stage2, best_of, gamma)   # only seeds the loss sharpness
     h["threshold"].tau.assign(init_tau)
     h["tdscan"].set_trainable(True)
     h["threshold"].set_trainable(False)
-    stage2.model = tf.keras.Model(inputs=stage2.model_inputs(), outputs=score)
-    stage2.model.compile(optimizer=tf.keras.optimizers.Adam(1e-3),
+    stage2.model = keras.Model(inputs=stage2.model_inputs(), outputs=score)
+    stage2.model.compile(optimizer=keras.optimizers.Adam(1e-3),
                          loss=training.make_pairwise_auc_loss_multi(sharpness=float(temp)),
                          metrics=training.make_per_filter_auc_metrics(N_FILTERS))
     data = TriggerDataset(gamma, nsb, batch_size=BATCH_SIZE, tel_id_only=1, load_ram=True, seed=SEED,
@@ -101,7 +102,7 @@ def main():
                           max_nsb_samples_train=50_000, max_nsb_samples_val=15_000,
                           gated_by=stage1)
     history = stage2.train_chain(epochs=args.epochs, dataset=data, verbose=2, callbacks=[
-        tf.keras.callbacks.EarlyStopping(monitor="val_auc_best", mode="max", patience=30,
+        keras.callbacks.EarlyStopping(monitor="val_auc_best", mode="max", patience=30,
                                          restore_best_weights=True, verbose=1)]).history
 
     if "val_auc_best" not in history:

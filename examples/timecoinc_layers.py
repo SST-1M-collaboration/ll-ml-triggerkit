@@ -39,8 +39,8 @@ see the ring-sweep results.
 """
 
 import numpy as np
-import tensorflow as tf
-from tensorflow import keras
+import keras
+from keras import ops
 
 from triggerkit.models import GridTransform, ScatterToGrid, SequentialBody
 
@@ -75,15 +75,15 @@ class TimeSummary(keras.layers.Layer):
         self.eps = float(eps)
 
     def call(self, x):
-        t = tf.shape(x)[1]
-        tvec = tf.reshape(
-            tf.range(t, dtype=x.dtype) / tf.cast(t, x.dtype), (1, -1, 1, 1, 1))
-        w = tf.nn.relu(x)
-        den = tf.reduce_sum(w, axis=1) + self.eps
-        peak = tf.reduce_max(x, axis=1)
-        charge = tf.reduce_mean(x, axis=1)
-        tbar = tf.reduce_sum(w * tvec, axis=1) / den
-        return tf.concat([peak, charge, tbar], axis=-1)
+        t = ops.shape(x)[1]
+        tvec = ops.reshape(
+            ops.arange(t, dtype=x.dtype) / ops.cast(t, x.dtype), (1, -1, 1, 1, 1))
+        w = ops.relu(x)
+        den = ops.sum(w, axis=1) + self.eps
+        peak = ops.max(x, axis=1)
+        charge = ops.mean(x, axis=1)
+        tbar = ops.sum(w * tvec, axis=1) / den
+        return ops.concatenate([peak, charge, tbar], axis=-1)
 
     def compute_output_shape(self, input_shape):
         b, _t, h, w, c = input_shape
@@ -111,8 +111,7 @@ class MaskCells(keras.layers.Layer):
     def __init__(self, mask=None, **kwargs):
         super().__init__(**kwargs)
         self.mask = None if mask is None else np.asarray(mask, dtype=np.float32)
-        self._m = None if mask is None else tf.constant(
-            self.mask[None, :, :, None])
+        self._m = None if mask is None else self.mask[None, :, :, None]          # numpy: a tensor of the backend where it is used
 
     @property
     def bound(self):
@@ -124,12 +123,12 @@ class MaskCells(keras.layers.Layer):
         grid = GridTransform(geometry)
         occupied = (np.asarray(grid.scatter_matrix()).sum(axis=0) > 0)
         self.mask = occupied.reshape(grid.H, grid.W).astype(np.float32)
-        self._m = tf.constant(self.mask[None, :, :, None])
+        self._m = self.mask[None, :, :, None]
 
     def call(self, x):
         if self._m is None:
             raise RuntimeError("MaskCells is unbound: call bind_geometry() first.")
-        return x * self._m
+        return x * ops.convert_to_tensor(self._m)
 
     def compute_output_shape(self, input_shape):
         return input_shape
@@ -154,8 +153,8 @@ class GlobalHexMeanMax(keras.layers.Layer):
         self.axes = tuple(axes)
 
     def call(self, x):
-        return tf.concat([tf.reduce_mean(x, axis=self.axes),
-                          tf.reduce_max(x, axis=self.axes)], axis=-1)
+        return ops.concatenate([ops.mean(x, axis=self.axes),
+                          ops.max(x, axis=self.axes)], axis=-1)
 
     def compute_output_shape(self, input_shape):
         b, _h, _w, c = input_shape
@@ -179,7 +178,7 @@ class SquaredDifference(keras.layers.Layer):
 
     def call(self, inputs):
         a, b = inputs
-        return tf.square(a - b)
+        return ops.square(a - b)
 
     def compute_output_shape(self, input_shape):
         return input_shape[0]
@@ -221,11 +220,11 @@ class HexOverTime(keras.layers.Layer):
         super().build(input_shape)
 
     def call(self, x):
-        shape = tf.shape(x)
+        shape = ops.shape(x)
         h, w, c = x.shape[2], x.shape[3], x.shape[4]
-        y = tf.reshape(x, (-1, h, w, c))
+        y = ops.reshape(x, (-1, h, w, c))
         y = self._conv(y)
-        return tf.reshape(y, (shape[0], shape[1], h, w, self.filters))
+        return ops.reshape(y, (shape[0], shape[1], h, w, self.filters))
 
     def compute_output_shape(self, input_shape):
         b, t, h, w, _c = input_shape

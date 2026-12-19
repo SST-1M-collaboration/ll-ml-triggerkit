@@ -1,11 +1,10 @@
-"""``triggerkit.data.keras_dataset`` (exploratory, branch keras-pure): the batches of a split without ``tf.data``, a ``keras.utils.PyDataset`` on numpy arrays.
+"""``triggerkit.data.keras_dataset``: the batches of a split without ``tf.data``, a ``keras.utils.PyDataset`` on numpy arrays.
 
-It must give the SAME events as the ``tf.data`` path of ``TriggerDataset`` (same files, caps, window, order of the validation), roll only the NSB, and refuse
-what it does not cover."""
+It replaced the ``tf.data`` path of ``TriggerDataset`` (same files, caps, window, order of the validation): it rolls only the NSB, and refuses what it does
+not cover."""
 import numpy as np
 import pytest
 
-pytest.importorskip("tensorflow")
 from synthetic import write_ctapipe_h5
 from triggerkit.cascade import Fixed
 from triggerkit.data import NsbSet, Simulation, TriggerDataset
@@ -31,36 +30,16 @@ def _arrays(n=40, p=6, s=5, seed=0):
     return features, (np.arange(n) % 2).astype(np.int32)
 
 
-@pytest.mark.parametrize("window", [None, Fixed(12, 16)])
-def test_same_batches_as_tf_data_on_the_validation(tmp_path, window):
-    """Without the roll (its random numbers are not TensorFlow's) the validation batches are the same arrays, in the same order."""
-    ds = _dataset(tmp_path, window=window, nsb_roll=False)
-    _, reference = ds.train_val_datasets()
-    _, val = train_val_batches(ds)
-    reference = list(reference)
-    assert len(reference) == len(val) > 0
-    for i, (features, label) in enumerate(reference):
-        got_features, got_label = val[i]
-        np.testing.assert_array_equal(np.asarray(label), got_label)
-        assert set(features) == set(got_features)
-        for key in features:
-            expected = np.asarray(features[key])
-            assert got_features[key].dtype == expected.dtype and got_features[key].shape == expected.shape, key
-            np.testing.assert_array_equal(expected, got_features[key], err_msg=key)
-
-
-def test_same_events_as_tf_data_in_the_training(tmp_path):
-    """The training is shuffled differently, and drops another short batch: the events of the split are the same set."""
-    ds = _dataset(tmp_path, nsb_roll=False)
-    train, _ = train_val_batches(ds)
-    reference, _ = ds.train_val_datasets()
+def test_a_training_epoch_reads_every_event_of_the_split_once(tmp_path):
+    """The order is shuffled; the events of an epoch are the events of the split, each once. (The equality with the removed tf.data path, batch for batch
+    on the validation, was tested at commit 715328c, the last one that had both.)"""
     from collections import Counter
+
+    train, _ = _dataset(tmp_path, nsb_roll=False).train_val_datasets()
     # the event ids start again in every file: the events are counted, not listed
     cached = Counter(zip(train.features["event_id"].tolist(), train.labels.tolist()))
-    seen = Counter((int(e), int(l)) for features, label in reference for e, l in zip(np.asarray(features["event_id"]), np.asarray(label).reshape(-1)))
-    assert seen == cached                                    # no window: the tf.data path keeps the last, short batch
     got = Counter((int(e), int(l)) for i in range(len(train)) for e, l in zip(train[i][0]["event_id"], train[i][1]))
-    assert got == cached                                     # an epoch reads every event once
+    assert got == cached                                     # no window: the last, short batch is kept
 
 
 def test_the_roll_turns_the_nsb_only_and_every_map_together():
@@ -137,3 +116,53 @@ def test_keras_trains_on_the_batches(tmp_path):
 def test_a_split_that_does_not_fill_a_batch_is_refused():
     with pytest.raises(ValueError, match="one batch"):
         NumpyBatches(*_arrays(n=4), 8)
+
+
+def test_a_script_written_for_tf_data_still_runs(tmp_path):
+    """A training script written before the tf.data pipeline was removed, unchanged: ``train_val_datasets()``, a packer written with TensorFlow operations,
+    ``.map(pack, num_parallel_calls=tf.data.AUTOTUNE)``, ``.take``, ``.numpy()`` on the features, ``fit``. It needs TensorFlow (its own packer does); the
+    same script with a numpy packer needs no backend in particular."""
+    import keras
+
+    tf = pytest.importorskip("tensorflow")
+    if keras.backend.backend() != "tensorflow":
+        pytest.skip("a script whose packer is written with TensorFlow operations runs under the TensorFlow backend")
+
+    def pack(features, label):
+        wf = tf.reshape(tf.cast(features["waveform"], tf.float32), (-1, 432 * 16)) / 4096.0
+        return wf, tf.cast(tf.reshape(label, (-1, 1)), tf.float32)
+
+    ds = _dataset(tmp_path, window=Fixed(12, 16), nsb_roll=True)
+    raw_train, raw_val = ds.train_val_datasets()
+    for features, label in raw_val.take(1):
+        assert features["waveform"].numpy().shape == (8, 1, 432, 16) and label.numpy().shape == (8,)        # .numpy(), as on a tensor
+    train_ds, val_ds = (d.map(pack, num_parallel_calls=tf.data.AUTOTUNE).prefetch(tf.data.AUTOTUNE) for d in (raw_train, raw_val))
+    model = keras.Sequential([keras.Input((432 * 16,)), keras.layers.Dense(1)])
+    model.compile(optimizer="adam", loss=keras.losses.BinaryCrossentropy(from_logits=True))
+    history = model.fit(train_ds, validation_data=val_ds, epochs=2, verbose=0).history
+    assert len(history["loss"]) == 2 and np.isfinite(history["val_loss"]).all()
+    assert sum(len(y) for _, y in val_ds) == 8 * len(raw_val)                                                # iterated like a dataset
+
+
+def test_the_arrays_of_a_batch_are_numpy_arrays_with_a_numpy_method():
+    from triggerkit.data.keras_dataset import BatchArray
+
+    features, labels = _arrays()
+    batch_features, batch_labels = NumpyBatches(features, labels, 8)[0]
+    assert isinstance(batch_features["waveform"], np.ndarray) and isinstance(batch_features["waveform"], BatchArray)
+    plain = batch_features["waveform"].numpy()
+    assert type(plain) is np.ndarray and np.shares_memory(plain, batch_features["waveform"]) and type(batch_labels.numpy()) is np.ndarray
+    np.testing.assert_array_equal(plain, features["waveform"][:8])
+
+
+def test_a_selection_that_does_not_fill_a_batch_is_refused():
+    """Keras would only say "The PyDataset has length 0": the loader says how many events passed."""
+    from triggerkit.data.keras_dataset import SelectedBatches
+
+    features, labels = _arrays()
+
+    def nothing_passes(waveform, pedestal, label):
+        return np.zeros(len(label), dtype=bool), None, None, None
+
+    with pytest.raises(ValueError, match="0 of the 40 event"):
+        SelectedBatches(features, labels, 8, select=nothing_passes)

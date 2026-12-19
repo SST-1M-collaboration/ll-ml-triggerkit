@@ -1,15 +1,11 @@
-"""The data pipeline must not copy the batches more than it has to (the memory of a long training grew with each epoch).
-
-Two copies were removed and these tests keep them away:
-* the alignment gathered every feature and re-batched (``unbatch`` + ``batch``) even when no event can be refused: that is only needed when a
-  source is aligned on a trigger (``on_the_fly``);
-* the NSB roll gathered the rolled copy of each array and then picked it with ``tf.where``: one gather with the identity for the gammas does it.
-The output must stay the same: each test compares with the general path or with a numpy reference.
+"""The data loaders must not copy or select more than they have to, and what they give must not depend on the path taken:
+* a window that does not depend on the event is cut by the reader (what is kept in memory, or in the shuffle buffer of a streamed split, is the window);
+  only a source aligned on a trigger, or a gate, needs the selection pass (``SelectedBatches``);
+* the NSB roll is one roll per NSB row.
+Each test compares with the general path or with a numpy reference.
 """
 import numpy as np
 import pytest
-
-tf = pytest.importorskip("tensorflow")
 
 from synthetic import N_PIX, write_ctapipe_h5
 from triggerkit.cascade import Fixed
@@ -34,17 +30,7 @@ def dataset(files, **kw):
 
 
 def batches(ds):
-    return [({k: v.numpy() for k, v in features.items()}, label.numpy()) for features, label in ds]
-
-
-def op_names(ds):
-    """The names of the tf.data operations upstream of ``ds``."""
-    names, todo = [], [ds]
-    while todo:
-        node = todo.pop()
-        names.append(type(node).__name__)
-        todo.extend(node._inputs())
-    return names
+    return [({k: np.asarray(v) for k, v in features.items()}, np.asarray(label)) for features, label in ds]
 
 
 def same(a, b):
@@ -65,15 +51,18 @@ def test_without_an_aligner_the_batches_are_the_same_as_the_general_path(files, 
     same(fast, general)
 
 
-def test_without_an_aligner_there_is_no_rebatch_and_every_batch_is_full_and_static(files, monkeypatch):
+def test_without_an_aligner_there_is_no_selection_and_every_batch_is_full(files, monkeypatch):
+    from triggerkit.data.keras_dataset import SelectedBatches, StreamBatches
+
     train, val = dataset(files).train_val_datasets()
     for ds in (train, val):
-        assert "_UnbatchDataset" not in op_names(ds)
-        assert all(spec.shape[0] == BATCH for spec in ds.element_spec[0].values()), ds.element_spec
-        assert ds.element_spec[1].shape[0] == BATCH
+        assert isinstance(ds, StreamBatches) and ds.select is None                              # nothing can be refused: no selection, no re-batching
     assert all(len(label) == BATCH for _, label in batches(val))
+    in_ram = dataset(files, load_ram=True).train_val_datasets()[1]
+    assert not isinstance(in_ram, SelectedBatches) and all(len(label) == BATCH for _, label in batches(in_ram))
     monkeypatch.setattr(TriggerDataset, "_drops_events", staticmethod(lambda plans: True))
-    assert "_UnbatchDataset" in op_names(dataset(files).train_val_datasets()[1])               # the general path still re-batches
+    assert dataset(files).train_val_datasets()[1].select is not None                             # the general path still selects
+    assert isinstance(dataset(files, load_ram=True).train_val_datasets()[1], SelectedBatches)
 
 
 def test_the_cut_keeps_the_window_start_and_the_signal_of_the_window(files):
@@ -109,29 +98,17 @@ def test_the_nsb_roll_is_one_roll_per_nsb_row_and_leaves_the_gammas_alone(files)
 # ---------------------------------------------------------------------------------------------------------------------------------------------
 # what the shuffle buffer holds: the window (not the datacube), the true signal as float16
 # ---------------------------------------------------------------------------------------------------------------------------------------------
-def captured_before_shuffle(monkeypatch, make):
-    """Run ``make()`` (it builds and iterates a dataset) and return the first element that reached ``Dataset.shuffle``: what the buffer stores."""
-    seen = []
-    original = tf.data.Dataset.shuffle
-
-    def spy(self, *args, **kwargs):
-        if not seen:
-            seen.append(next(iter(self.take(1))))
-        return original(self, *args, **kwargs)
-
-    monkeypatch.setattr(tf.data.Dataset, "shuffle", spy)
-    make()
-    assert seen, "the pipeline did not shuffle"
-    return seen[0]
-
-
-def test_the_shuffle_buffer_holds_the_window_and_the_signal_as_float16(files, monkeypatch):
-    features, _ = captured_before_shuffle(monkeypatch, lambda: dataset(files).train_val_datasets())
+def test_the_reader_holds_the_window_and_the_signal_as_float16(files):
+    """What the reader gives one event at a time (and so what its shuffle buffer, or the memory of ``load_ram``, holds): the window, not the datacube."""
+    ds = dataset(files)
+    reader, static = ds._reader(ds.split_files()[0], training=True)
+    assert static
+    features, _ = next(reader._stream_factory()())
     assert features["waveform"].shape[-1] == 16 and features["true_signal"].shape == (N_PIX, 16)       # the window, not the 50 samples of the file
-    assert features["true_signal"].dtype == tf.float16
+    assert features["true_signal"].dtype == np.float16
     assert int(features["window_start"]) == 18 and int(features["t_trig"]) == -1
     whole = (1 * N_PIX * 50) * 2 + N_PIX * 50 * 4                                                       # uint16 waveform + float32 signal of the whole datacube
-    kept = sum(int(features[k].numpy().nbytes) for k in ("waveform", "true_signal"))
+    kept = sum(int(np.asarray(features[k]).nbytes) for k in ("waveform", "true_signal"))
     assert kept < 0.4 * whole, (kept, whole)
 
 
@@ -140,7 +117,7 @@ def test_the_batches_carry_a_float32_signal_and_the_values_of_the_file(files):
     import tables
     gamma, _ = files
     for features, label in dataset(files).train_val_datasets()[1].take(2):
-        assert features["true_signal"].dtype == tf.float32
+        assert features["true_signal"].dtype == np.float32
     ids = {}
     for path in gamma:
         with tables.open_file(path) as h:
@@ -149,7 +126,7 @@ def test_the_batches_carry_a_float32_signal_and_the_values_of_the_file(files):
     stored = {int(e): s for (e, _), s in ids.items()}
     checked = 0
     for features, label in dataset(files).train_val_datasets()[1]:
-        for event, lab, ts in zip(features["event_id"].numpy(), label.numpy(), features["true_signal"].numpy()):
+        for event, lab, ts in zip(np.asarray(features["event_id"]), np.asarray(label), np.asarray(features["true_signal"])):
             if lab == 1 and int(event) in stored:
                 np.testing.assert_array_equal(ts, stored[int(event)][:, 18:34].astype(np.float32))
                 checked += 1
@@ -160,8 +137,8 @@ def test_a_window_that_leaves_the_datacube_is_reported_not_swallowed(files):
     """The cut is now made in the reader, where ``ignore_errors`` skips a file: the skip must say why."""
     bad = dataset(files).__class__(Simulation(gamma=files[0], nsb=files[1]), batch_size=BATCH, tel_id_only=1, percent_validation=0.5,
                                    load_ram=False, targets=("class", "true_signal"), window=Fixed(45, 16))
-    with pytest.warns(RuntimeWarning, match="leaves the datacube"):
-        list(bad.train_val_datasets()[1])
+    with pytest.warns(RuntimeWarning, match="leaves the datacube"), pytest.raises(ValueError, match="no batch"):
+        bad.train_val_datasets()                                    # every file is skipped (with the reason): a split without a batch is refused
 
 
 def test_the_nsb_zeros_are_one_read_only_array(files):
@@ -189,88 +166,8 @@ def test_given_and_unaligned_sources_are_cut_in_the_reader_as_the_alignment_stag
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------
-# the cut in tensor operations (no tf.py_function) against the arithmetic of the alignment plans
+# a watched source
 # ---------------------------------------------------------------------------------------------------------------------------------------------
-def _plans(window, **sources):
-    from triggerkit.alignment import plan_sources
-    from triggerkit.data import NsbSet, Source
-    sim = Simulation(gamma=sources["gamma"], nsb=sources["nsb"])
-    return plan_sources(sim, ["gamma", "nsb"], window=window)
-
-
-def _batch(codes, n_t=50, seed=0):
-    rng = np.random.default_rng(seed)
-    return ({"waveform": tf.constant(rng.integers(0, 255, (len(codes), 1, 6, n_t)), tf.uint16),
-             "pedestal": tf.constant(rng.integers(0, 9, (len(codes), 6)), tf.int32),
-             "true_signal": tf.constant(rng.random((len(codes), 6, n_t)), tf.float32)},
-            tf.constant(codes, tf.int32))
-
-
-def _check_against_the_plans(plans, codes, n_t=50):
-    """Every row cut by the tensor version equals the row cut by ``SourcePlan.apply`` (the numpy arithmetic the general path uses)."""
-    from triggerkit.data.simulation import PARTICLES
-    names = {PARTICLES[p]: p for p in PARTICLES}
-    features, label = _batch(codes, n_t)
-    out, _ = TriggerDataset._tf_cutter({c: plans[names[c]] for c in set(codes)})(features, label)
-    wf = features["waveform"].numpy()
-    for i, code in enumerate(codes):
-        ref = plans[names[code]].apply(wf[i:i + 1, 0], features["pedestal"].numpy()[i:i + 1])
-        np.testing.assert_array_equal(out["waveform"].numpy()[i, 0], ref["wf"][0])
-        assert int(out["window_start"][i]) == int(ref["start"][0]) and int(out["t_trig"][i]) == int(ref["t_trig"][0])
-        start = int(ref["start"][0])
-        np.testing.assert_array_equal(out["true_signal"].numpy()[i], features["true_signal"].numpy()[i][:, start:start + ref["wf"].shape[-1]])
-    return out
-
-
-def test_the_tensor_cut_equals_the_plans_for_a_fixed_window(files):
-    from triggerkit.alignment import plan_sources
-    sim = Simulation(gamma=files[0], nsb=files[1])
-    out = _check_against_the_plans(plan_sources(sim, ["gamma", "nsb"], window=Fixed(18, 16)), [1, 0, 1, 0, 0, 1])
-    assert out["waveform"].shape == (6, 1, 6, 16)
-
-
-def test_the_tensor_cut_equals_the_plans_when_each_source_is_given_at_its_own_sample(files):
-    from triggerkit.alignment import Window, plan_sources
-    from triggerkit.data import NsbSet, Source
-    sim = Simulation(gamma=Source("gamma", files[0], align="given", at=24), nsb=NsbSet(files[1], align="given", at=22, n_simulated=1000))
-    out = _check_against_the_plans(plan_sources(sim, ["gamma", "nsb"], window=Window(16, 4)), [1, 0, 0, 1])
-    assert out["window_start"].numpy().tolist() == [20, 18, 18, 20] and out["t_trig"].numpy().tolist() == [24, 22, 22, 24]
-
-
-def test_the_tensor_cut_clamps_like_the_plans(files):
-    from triggerkit.alignment import Window, plan_sources
-    from triggerkit.data import Source
-    sim = Simulation(gamma=Source("gamma", files[0], align="given", at=47), nsb=Source("gamma", files[1], align="given", at=2).__class__("nsb", files[1], align="given", at=2))
-    plans = plan_sources(sim, ["gamma", "nsb"], window=Window(16, 4, clamp=True))
-    out = _check_against_the_plans(plans, [1, 0, 1])
-    assert out["window_start"].numpy().tolist() == [34, 0, 34]                                          # 43 clamped to 50 - 16, -2 clamped to 0
-
-
-def test_the_tensor_cut_keeps_whole_events_when_no_window_cuts(files):
-    from triggerkit.alignment import plan_sources
-    from triggerkit.cascade import Full
-    plans = plan_sources(Simulation(gamma=files[0], nsb=files[1]), ["gamma", "nsb"], window=Full())
-    out = _check_against_the_plans(plans, [1, 0])
-    assert out["waveform"].shape[-1] == 50
-
-
-def test_the_tensor_cut_refuses_a_window_that_leaves_the_datacube(files):
-    from triggerkit.alignment import plan_sources
-    plans = plan_sources(Simulation(gamma=files[0], nsb=files[1]), ["gamma", "nsb"], window=Fixed(40, 16))      # 40 + 16 > 50
-    features, label = _batch([1, 0])
-    with pytest.raises(tf.errors.InvalidArgumentError, match="leaves the datacube"):
-        TriggerDataset._tf_cutter({1: plans["gamma"], 0: plans["nsb"]})(features, label)
-
-
-def test_sources_with_windows_of_different_lengths_keep_the_python_cut(files):
-    from triggerkit.alignment import plan_sources
-    from triggerkit.cascade import Full
-    plans = plan_sources(Simulation(gamma=files[0], nsb=files[1]), ["gamma", "nsb"], window=Fixed(18, 16))
-    assert TriggerDataset._tf_cut_possible(plans.values())
-    other = plan_sources(Simulation(gamma=files[0], nsb=files[1]), ["gamma", "nsb"], window=Full())
-    assert not TriggerDataset._tf_cut_possible([plans["gamma"], other["nsb"]])
-
-
 def test_a_watched_source_is_cut_like_the_training_sources(files):
     """The watched source follows the same rule: its batches carry the window, ``window_start`` and the cut signal."""
     gamma, nsb = files
@@ -330,7 +227,7 @@ def test_load_ram_gives_the_same_events_as_the_stream_with_the_window_cut_in_the
         out = {}
         for features, label in dataset(files, load_ram=load_ram, nsb_roll=False).train_val_datasets()[1].take(6):
             for i in range(len(label)):
-                out[(int(features["event_id"][i]), int(label[i]))] = (features["waveform"][i].numpy(), features["true_signal"][i].numpy(), int(features["window_start"][i]))
+                out[(int(features["event_id"][i]), int(label[i]))] = (np.asarray(features["waveform"][i]), np.asarray(features["true_signal"][i]), int(features["window_start"][i]))
         return out
     stream, cached = rows(False), rows(True)
     common = sorted(set(stream) & set(cached))

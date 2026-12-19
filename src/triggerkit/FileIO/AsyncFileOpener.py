@@ -1,7 +1,6 @@
 """Low-level per-file opener + its background-process wrapper.
 
-Deliberately TensorFlow-free (unlike FileOpenerCTAO.py, which also defines
-SimTelTFDataset and therefore imports tensorflow at module level). That
+Deliberately free of any deep-learning backend (no TensorFlow, PyTorch or JAX import). That
 matters here specifically: AsyncFileOpenerProcess spawns a NEW child every
 time the interleave window in SimTelTFDataset opens another file -- i.e.
 repeatedly, throughout a run, long after the parent process has already
@@ -239,7 +238,7 @@ class AsyncFileOpenerProcess:
         # dies without reaching its `finally: q.put(None)` -- e.g. OOM-killed
         # by the kernel, or any other SIGKILL/segfault, which skips Python
         # cleanup entirely. Since _interleaved_files' round-robin is a single
-        # generator serving the whole tf.data pipeline, one stream blocked
+        # generator serving the whole data stream, one stream blocked
         # like this freezes ALL of it (every other file too), which looks
         # like the whole run silently stopped computing rather than one file
         # erroring out. Poll with a timeout instead, and only give up once
@@ -267,7 +266,7 @@ class AsyncFileOpenerProcess:
             self._finished = True
             msg = (f"AsyncFileOpenerProcess: reading {self.filepath!r} failed in the "
                    f"worker process; the data from this file is incomplete.\n{item[1]}")
-            # warn too: tf.data's ignore_errors would otherwise swallow the raise
+            # warn too: a caller that ignores errors would otherwise swallow the raise
             warnings.warn(msg, RuntimeWarning, stacklevel=2)
             raise FileReadError(msg)
 

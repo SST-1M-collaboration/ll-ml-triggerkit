@@ -44,8 +44,9 @@ and saves ``trigger_realnoise.keras``.
 import glob
 import sys
 
-import tensorflow as tf
-from tensorflow import keras
+import keras
+import numpy as np
+from keras import ops
 
 from triggerkit.cascade import Fixed
 from triggerkit.data import RealNoise, Simulation, TriggerDataset
@@ -69,7 +70,7 @@ SEED = 1337
 
 def in_range(n_pe):
     """1 for a shower with N_LOW <= n_pe <= N_HIGH, else 0: the ``shape`` of the ``NpeWeighting`` (a window, where "ramp" and "hard" have no upper end)."""
-    return tf.cast(tf.logical_and(n_pe >= N_LOW, n_pe <= N_HIGH), tf.float32)
+    return ops.cast(ops.logical_and(n_pe >= N_LOW, n_pe <= N_HIGH), "float32")
 
 
 def make_dataset(gammas, protons, muons, noise):
@@ -108,18 +109,18 @@ def make_model():
 def weighted_bce(y_true, y_pred):
     """Binary cross-entropy on a logit. ``y_true`` is ``(B, 2)`` = ``[target, weight]`` (see ``pack``): the mean is over the weights, so a batch of ignored showers does not count."""
     target, weight = y_true[..., 0], y_true[..., 1]
-    bce = tf.nn.sigmoid_cross_entropy_with_logits(labels=target, logits=y_pred[..., 0])
-    return tf.math.divide_no_nan(tf.reduce_sum(weight * bce), tf.reduce_sum(weight))
+    bce = ops.binary_crossentropy(target, y_pred[..., 0], from_logits=True)
+    return ops.divide_no_nan(ops.sum(weight * bce), ops.sum(weight))
 
 
 def waveform(features):
-    return tf.reshape(tf.cast(features["waveform"], tf.float32), (-1, N_PATCHES, T))
+    return features["waveform"].astype(np.float32).reshape(-1, N_PATCHES, T)             # a numpy batch
 
 
 def pack(features, label):
     """What the loss reads. Gamma or muon in the range: target 1, weight 1; outside it: weight 0. NSB: target 0, weight 1. Proton: target 0, weight PROTON_WEIGHT."""
     target, weight = bce_target_and_weight(features["npe_channels"])
-    return waveform(features), {"trigger": tf.stack([target, weight], axis=-1)}
+    return waveform(features), {"trigger": np.stack([target, weight], axis=-1)}
 
 
 def pack_eval(features, label):
@@ -127,7 +128,7 @@ def pack_eval(features, label):
     and its AUC are those of the showers to catch against the NSB alone; ``ParticleRates`` says what the protons do."""
     keep = features["particle"] != PARTICLES["proton"]
     targets = eval_targets(features["npe_channels"])
-    return tf.boolean_mask(waveform(features), keep), {name: tf.boolean_mask(value, keep) for name, value in targets.items()}
+    return waveform(features)[keep], {name: value[keep] for name, value in targets.items()}
 
 
 def pack_particles(features, label):
@@ -146,10 +147,10 @@ def main():
     keras.utils.set_random_seed(SEED)
 
     dataset = make_dataset(gammas, protons, muons, noise)
-    raw_train, raw_val = dataset.train_val_datasets()
-    train_ds, val_ds = (d.map(pack, num_parallel_calls=tf.data.AUTOTUNE) for d in (raw_train, raw_val))
-    eval_train, eval_val = (d.map(pack_eval, num_parallel_calls=tf.data.AUTOTUNE) for d in (raw_train, raw_val))
-    particles_val = raw_val.map(pack_particles, num_parallel_calls=tf.data.AUTOTUNE)
+    raw_train, raw_val = dataset.train_val_datasets()                       # numpy batches (keras.utils.PyDataset), under any Keras backend
+    train_ds, val_ds = (d.map(pack) for d in (raw_train, raw_val))
+    eval_train, eval_val = (d.map(pack_eval) for d in (raw_train, raw_val))
+    particles_val = raw_val.map(pack_particles)
 
     model = make_model()
     model.compile(optimizer=keras.optimizers.Adam(1e-3), loss={"trigger": weighted_bce})

@@ -3,9 +3,10 @@
 Data: the folder dataset_hdf5_v1 (gammas/, protons/, muons/, nsb_triggerless/{train,val}). Needs the `qat` extra. Explained in docs/boards.rst."""
 import glob
 import os
+import keras
 import keras_hexagdly as hgly
-import tensorflow as tf
-from tensorflow import keras
+import numpy as np
+from keras import ops
 from hgq.constraints import MinMax
 from hgq.layers import QAveragePooling1D, QConv1D, QDense, QGlobalAveragePooling2D
 from hgq.quantizer import Quantizer, QuantizerConfig
@@ -60,13 +61,15 @@ def make_model():
 
 
 def loss(y_true, y_pred):  # y_true = [target, weight] per board; a board of weight 0 counts for nothing
-    bce = tf.nn.sigmoid_cross_entropy_with_logits(labels=y_true[..., 0], logits=y_pred)
-    return tf.math.divide_no_nan(tf.reduce_sum(y_true[..., 1] * bce), tf.reduce_sum(y_true[..., 1]))
+    bce = ops.binary_crossentropy(y_true[..., 0], y_pred, from_logits=True)
+    return ops.divide_no_nan(ops.sum(y_true[..., 1] * bce), ops.sum(y_true[..., 1]))
 
 
 # --- The data ---------------------------------------------------------------------------------------------------------
 keras.utils.set_random_seed(SEED)   # first: the random operations of the data pipeline (rotations, shuffles) take their seed when they are built
-if DETERMINISTIC:
+if DETERMINISTIC and keras.backend.backend() == "tensorflow":      # a switch of the TensorFlow backend (the other backends have their own)
+    import tensorflow as tf
+
     tf.config.experimental.enable_op_determinism()
 files = {kind: sorted(glob.glob(f"{DATASET}/{kind}/*.hdf5"))[SKIP.get(kind, 0):] for kind in ("gammas", "protons", "muons")}   # without the first SKIP files
 nsb = NsbSet(
@@ -95,19 +98,19 @@ dataset = TriggerDataset(
     max_extra_samples_train=EVENTS_PER_TYPE,        # protons, and muons, each (there are only about 4 000 muons in all)
     max_extra_samples_val=EVENTS_PER_TYPE // 4,
 )
-train, val = dataset.train_val_datasets()           # prints a table of the files and the events of each type in each split
+train, val = dataset.train_val_datasets()            # numpy batches (keras.utils.PyDataset); prints a table of the files and the events of each type in each split
 
 
-def pack(f, label):  # what the model trains on: the 16 samples of the 432 patches, and per board [target, weight] from the n_pe weighting
-    waveform = tf.reshape(tf.cast(f["waveform"], tf.float32), (-1, 432, 16))
-    return waveform, {"board_logits": tf.stack(bce_target_and_weight(f["npe_channels"]), axis=-1)}
+def pack(f, label):  # what the model trains on (numpy): the 16 samples of the 432 patches, and per board [target, weight] from the n_pe weighting
+    waveform = f["waveform"].astype(np.float32).reshape(-1, 432, 16)
+    return waveform, {"board_logits": np.stack(bce_target_and_weight(f["npe_channels"]), axis=-1)}
 
 
 def event(f, label):  # what ExactMetrics reads, per event: gamma or muon, and "a board is in the zone". Protons are left out: the cut is set on the NSB alone
     keep, channels = f["particle"] != PARTICLES["proton"], f["npe_channels"]
-    is_positive = tf.reduce_max(channels[..., 0], axis=1)[:, None]                    # at least one board with the label 1
-    in_zone = tf.reduce_max(channels[..., 3], axis=1)[:, None]                        # at least one board with n_pe >= N_HIGH
-    return tf.boolean_mask(pack(f, label)[0], keep), {"trigger": tf.boolean_mask(is_positive, keep), "in_zone": tf.boolean_mask(in_zone, keep)}
+    is_positive = channels[..., 0].max(axis=1)[:, None]                               # at least one board with the label 1
+    in_zone = channels[..., 3].max(axis=1)[:, None]                                   # at least one board with n_pe >= N_HIGH
+    return pack(f, label)[0][keep], {"trigger": is_positive[keep], "in_zone": in_zone[keep]}
 
 
 # --- Training -----------------------------------------------------------------------------------------------------------

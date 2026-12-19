@@ -2,7 +2,6 @@
 import numpy as np
 import pytest
 
-tf = pytest.importorskip("tensorflow")
 
 from synthetic import write_ctapipe_h5
 from triggerkit.Statistics.stats_file import StatsFile

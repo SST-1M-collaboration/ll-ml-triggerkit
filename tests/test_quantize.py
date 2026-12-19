@@ -1,7 +1,7 @@
 import numpy as np
+from keras import ops
 import pytest
 
-tf = pytest.importorskip("tensorflow")
 
 from triggerkit.Helper.Quantize import (
     fixed_point_quantize,
@@ -12,7 +12,7 @@ from triggerkit.Helper.Quantize import (
 
 
 def q(x, spec, **kw):
-    return fixed_point_quantize(tf.constant(x, tf.float32), qspec=spec, **kw).numpy()
+    return ops.convert_to_numpy(fixed_point_quantize(ops.convert_to_tensor(x, "float32"), qspec=spec, **kw))
 
 
 def test_parse_qspec():
@@ -43,22 +43,22 @@ def test_truncation_vs_rounding():
 
 
 def test_to_int_is_on_the_scaled_grid():
-    got = fixed_point_to_int(tf.constant([1.5, 2.25]), qspec="SQ6.2", dtype=tf.int64).numpy()
+    got = ops.convert_to_numpy(fixed_point_to_int(ops.convert_to_tensor([1.5, 2.25]), qspec="SQ6.2", dtype="int64"))
     assert got.tolist() == [6, 9]
 
 
 def test_rescale_keeps_most_significant_bits():
     # SQ8.0 -> SQ4.0 drops 4 LSBs (floor division by 16)
-    out = fixed_point_rescale_int(tf.constant([80, -17], tf.int64), src_qspec="SQ8.0", dst_qspec="SQ4.0")
-    assert out.numpy().tolist() == [5, -2]
+    out = fixed_point_rescale_int(ops.convert_to_tensor([80, -17], "int64"), src_qspec="SQ8.0", dst_qspec="SQ4.0")
+    assert np.asarray(out).tolist() == [5, -2]
     # shift=2 shifts right by 2 instead of 4 (keeps 2 more bits): 8 -> 2 ...
-    out = fixed_point_rescale_int(tf.constant([8, 100], tf.int64), src_qspec="SQ8.0", dst_qspec="SQ4.0",
+    out = fixed_point_rescale_int(ops.convert_to_tensor([8, 100], "int64"), src_qspec="SQ8.0", dst_qspec="SQ4.0",
                                   shift=2, overflow_mode="AP_SAT")
-    assert out.numpy().tolist() == [2, 7]          # ... and 100 -> 25 saturates at 7
+    assert np.asarray(out).tolist() == [2, 7]          # ... and 100 -> 25 saturates at 7
     with pytest.raises(ValueError):
-        fixed_point_rescale_int(tf.constant([1], tf.int64), src_qspec="SQ8.0", dst_qspec="SQ4.0", shift=-1)
+        fixed_point_rescale_int(ops.convert_to_tensor([1], "int64"), src_qspec="SQ8.0", dst_qspec="SQ4.0", shift=-1)
 
 
 def test_no_spec_is_identity():
-    x = tf.constant([1.234, -5.6])
-    assert np.array_equal(fixed_point_quantize(x).numpy(), x.numpy())
+    x = ops.convert_to_tensor([1.234, -5.6])
+    assert np.array_equal(ops.convert_to_numpy(fixed_point_quantize(x)), np.asarray(x))

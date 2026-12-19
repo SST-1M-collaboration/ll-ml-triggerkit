@@ -12,6 +12,7 @@ import pytest
 SCRIPT = r'''
 import glob, json, os, sys, tempfile
 import numpy as np
+from keras import ops
 import triggerkit.camera.sst1m          # before TensorFlow (sst1mpipe)
 import keras                            # the backend before TensorFlow
 if keras.backend.backend() == "jax":
@@ -34,7 +35,7 @@ chain = TriggerChain(gamma, simtel_nsb_path=nsb)
 TDSCANBody(filters=1, eps_xy=1, eps_t=1).build(chain)
 chain.compile_chain()
 layer = next(l for l in chain.model.layers if isinstance(l, TDSCAN))
-before = layer.kernel_rings.numpy().copy()
+before = ops.convert_to_numpy(layer.kernel_rings).copy()
 dataset = TriggerDataset(gamma, nsb, batch_size=16, tel_id_only=1, percent_validation=0.34, max_gamma_samples_train=32, max_nsb_samples_train=32,
                          max_gamma_samples_val=16, max_nsb_samples_val=16, load_ram=True)
 history = chain.train_chain(epochs=2, dataset=dataset, verbose=0, output_folder=os.path.join(folder, "trained"))

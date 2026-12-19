@@ -5,13 +5,14 @@ import sys
 import textwrap
 
 import numpy as np
+from keras import ops
 import pytest
+from backend_tools import batches_of
+import keras
 
-tf = pytest.importorskip("tensorflow")
 
 from synthetic import write_ctapipe_h5
 from triggerkit.FileIO.AsyncFileOpener import FileReadError
-from triggerkit.FileIO.FileOpenerCTAO import iterate_batches
 from triggerkit.TriggerChain import TriggerChain
 from triggerkit.models import TDSCANBody
 
@@ -66,25 +67,6 @@ def test_reader_processes_do_not_re_run_the_main_script(tmp_path):
 
 
 # --------------------------------------------------------------------------- errors
-def test_iterate_batches_converts_read_failures_and_passes_others_through():
-    def reading_fails():
-        yield np.zeros(2, np.float32)
-        raise FileReadError("boom: /x/y.h5")
-
-    def other_failure():
-        yield np.zeros(2, np.float32)
-        raise ValueError("unrelated")
-
-    sig = tf.TensorSpec((2,), tf.float32)
-    ds = tf.data.Dataset.from_generator(reading_fails, output_signature=sig)
-    with pytest.raises(FileReadError, match="boom"):
-        list(iterate_batches(ds))
-    ds = tf.data.Dataset.from_generator(other_failure, output_signature=sig)
-    with pytest.raises(Exception) as err:
-        list(iterate_batches(ds))
-    assert not isinstance(err.value, FileReadError)
-
-
 def test_compute_statistics_raises_a_catchable_error_and_cleans_up(files, tmp_path):
     gamma, nsb, d = files
     bad = d / "corrupt.h5"
@@ -120,15 +102,15 @@ def test_reconstruction_loss_matches_the_old_formula_and_is_serializable(tmp_pat
     from triggerkit.models import load_model
     from triggerkit.training.losses import ReconstructionMSE, ReconstructionMSEMetric
 
-    pred = tf.random.normal((3, 5, 4, 1))                    # (B, N, T, C)
-    true = tf.random.uniform((3, 5))
-    expected = tf.reduce_mean(tf.square(true - tf.squeeze(tf.reduce_sum(pred, axis=2), -1)), axis=-1)
-    np.testing.assert_allclose(ReconstructionMSE()(true, pred).numpy(), expected.numpy().mean(), rtol=1e-5)
+    pred = keras.random.normal((3, 5, 4, 1))                    # (B, N, T, C)
+    true = keras.random.uniform((3, 5))
+    expected = ops.mean(ops.square(true - ops.squeeze(ops.sum(pred, axis=2), -1)), axis=-1)
+    np.testing.assert_allclose(ops.convert_to_numpy(ReconstructionMSE()(true, pred)), np.asarray(expected).mean(), rtol=1e-5)
     m = ReconstructionMSEMetric(); m.update_state(true, pred)
-    np.testing.assert_allclose(float(m.result()), expected.numpy().mean(), rtol=1e-5)
+    np.testing.assert_allclose(float(m.result()), np.asarray(expected).mean(), rtol=1e-5)
 
-    inp = tf.keras.Input((5, 4))
-    model = tf.keras.Model(inp, tf.keras.layers.Dense(1)(inp))
+    inp = keras.Input((5, 4))
+    model = keras.Model(inp, keras.layers.Dense(1)(inp))
     model.compile(optimizer="adam", loss=ReconstructionMSE(), metrics=[ReconstructionMSEMetric()])
     model.fit(np.random.rand(8, 5, 4), np.random.rand(8, 5), verbose=0)
     model.save(tmp_path / "ae.keras")
@@ -151,10 +133,10 @@ def test_autoencoder_training_saves_a_reloadable_model(files, tmp_path):
 # --------------------------------------------------------------------------- callbacks
 def test_grad_norm_logger_respects_verbose(capsys):
     from triggerkit.Callback.GradNormLogger import GradNormLogger
-    model = tf.keras.Sequential([tf.keras.Input((3,)), tf.keras.layers.Dense(1)])
+    model = keras.Sequential([keras.Input((3,)), keras.layers.Dense(1)])
     model.compile(optimizer="sgd", loss="mse")
     x, y = np.random.rand(16, 3).astype("float32"), np.random.rand(16, 1).astype("float32")
-    ds = tf.data.Dataset.from_tensor_slices((x, y)).batch(4)
+    ds = batches_of((x, y), 4)
     model.fit(x, y, epochs=1, verbose=0, callbacks=[GradNormLogger(ds, verbose=0)])
     assert "[grad]" not in capsys.readouterr().out
     model.fit(x, y, epochs=1, verbose=0, callbacks=[GradNormLogger(ds, verbose=1)])

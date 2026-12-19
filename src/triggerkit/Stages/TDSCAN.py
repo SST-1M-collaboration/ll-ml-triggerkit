@@ -1214,7 +1214,7 @@ class TDSCAN(keras.layers.Layer):
         """
         NumPy reference implementation of ``call_quantized``.
         This keeps the spatial and temporal accumulation as separate stages so
-        the output can be compared directly against the TensorFlow path.
+        the output can be compared directly against the tensor path (``call_quantized``).
         """
         if not self._quantization_enabled():
             raise ValueError("call_quantized_numpy requires quantization to be enabled.")
@@ -1272,7 +1272,7 @@ class TDSCAN(keras.layers.Layer):
         for l, dt in enumerate(range(-self.eps_t, self.eps_t + 1)):
             # ``dt`` is the temporal offset of the current kernel slice.
             # Build matching source/destination frame ranges. Frames outside
-            # [0, T-1] are filled with pad_value exactly like the TensorFlow path.
+            # [0, T-1] are filled with pad_value exactly like the tensor path.
             if dt >= 0:
                 dst_slice = slice(0, num_frames - dt)
                 src_slice = slice(dt, num_frames)
@@ -1285,7 +1285,7 @@ class TDSCAN(keras.layers.Layer):
             if self.neighbor_reduce != "sum":
                 # TDSCAN-max / -or: for each patch and each ring, the max (the bitwise OR) over the patches of the ring at this tap
                 # (pad_value for a missing neighbour or a sample outside the window), times the weight of the ring. Written with
-                # explicit loops, independently of the TensorFlow path.
+                # explicit loops, independently of the tensor path.
                 frames = np.full((batch_size, num_frames, self.N + 1, cin), pad_int, dtype=np.int64)       # index N: a missing neighbour
                 if has_valid_temporal_samples:
                     frames[:, dst_slice, :self.N, :] = np.transpose(x_int[:, :, src_slice, :], (0, 2, 1, 3))

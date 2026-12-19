@@ -49,7 +49,7 @@ def run_info() -> dict:
         "python": platform.python_version(),
         "triggerkit": _version("ll-ml-triggerkit"),
         "git_commit": _git_commit(),
-        "tensorflow": _version("tensorflow"),
+        "tensorflow": _version("tensorflow"),          # "" where TensorFlow is not installed (triggerkit does not need it)
         "keras": _version("keras"),
         "numpy": _version("numpy"),
     }

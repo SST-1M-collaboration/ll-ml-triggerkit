@@ -1,9 +1,6 @@
 """Streaming reader: error isolation and the NSB augmentation arithmetic."""
 import numpy as np
 import pytest
-
-tf = pytest.importorskip("tensorflow")
-
 from triggerkit.FileIO.AsyncFileOpener import AsyncFileOpenerProcess, FileReadError
 from triggerkit.FileIO.FileOpenerCTAO import SimTelTFDataset, SimTelTFDatasetConfig
 
@@ -44,10 +41,10 @@ def cfg(**kw):
 
 
 def collect(gamma, nsb, **kw):
-    ds = SimTelTFDataset(gamma, nsb, FakeOpener, cfg(**kw)).dataset()
+    ds = SimTelTFDataset(gamma, nsb, FakeOpener, cfg(**kw)).numpy_batches()
     labels = []
     for feat, lab in ds:
-        labels += lab.numpy().tolist()
+        labels += np.asarray(lab).tolist()
     return labels
 
 
@@ -90,13 +87,13 @@ def test_caps_and_tel_filter():
                 ev[8] = [{"telescope": 1, "event_id": i, "n_pe": 1.0},
                          {"telescope": 2, "event_id": i, "n_pe": 1.0}]
                 yield tuple(ev)
-    ds = SimTelTFDataset(["g"], [], TwoTel, cfg(gamma_tel_id_only=2)).dataset()
-    tels = np.concatenate([f["tel_id"].numpy() for f, _ in ds])
+    ds = SimTelTFDataset(["g"], [], TwoTel, cfg(gamma_tel_id_only=2)).numpy_batches()
+    tels = np.concatenate([np.asarray(f["tel_id"]) for f, _ in ds])
     assert tels.tolist() == [2, 2]
 
 
 def test_stream_can_be_iterated_twice():
-    ds = SimTelTFDataset(["g1"], ["n1"], FakeOpener, cfg()).dataset()
+    ds = SimTelTFDataset(["g1"], ["n1"], FakeOpener, cfg()).numpy_batches()
     n = lambda: sum(len(l) for _, l in ds)
     assert n() == n() == 6
 
@@ -108,11 +105,11 @@ def test_nsb_roll_augment_only_touches_nsb_rows_and_keeps_pedestal_in_sync():
             ped = np.arange(P, dtype=np.float32)
             yield ([1], [wf], None, None, None, None, None, [ped],
                    [{"telescope": 1, "event_id": 0, "n_pe": 1.0}], 0)
-    ds = SimTelTFDataset(["g"], ["n"], Patterned, cfg(nsb_roll_augment=True, nsb_roll_seed=5)).dataset()
+    ds = SimTelTFDataset(["g"], ["n"], Patterned, cfg(nsb_roll_augment=True, nsb_roll_seed=5)).numpy_batches()
     for feat, lab in ds:
-        wf = feat["waveform"].numpy()[:, 0, :, 0]       # (B, P) pixel id of each row
-        ped = feat["pedestal"].numpy()
-        for row, label in enumerate(lab.numpy()):
+        wf = np.asarray(feat["waveform"])[:, 0, :, 0]       # (B, P) pixel id of each row
+        ped = np.asarray(feat["pedestal"])
+        for row, label in enumerate(np.asarray(lab)):
             if label == 1:
                 assert wf[row].tolist() == list(range(P))               # gamma untouched
             assert np.array_equal(wf[row], ped[row])                    # same permutation applied
@@ -135,8 +132,8 @@ class Sized(FakeOpener):
 
 def _gamma_fraction_by_fifth(**kw):
     ds = SimTelTFDataset([f"g{i}" for i in range(16)], ["n"], Sized, cfg(
-        load_ram=True, shuffle_samples=True, sample_shuffle_buffer=16, **kw)).dataset()
-    labels = np.array([l for _, lab in ds for l in lab.numpy().tolist()])
+        load_ram=True, shuffle_samples=True, sample_shuffle_buffer=16, **kw)).numpy_batches()
+    labels = np.array([l for _, lab in ds for l in np.asarray(lab).tolist()])
     return [part.mean() for part in np.array_split(labels, 5)]
 
 
@@ -150,21 +147,21 @@ def test_load_ram_mixes_the_classes_through_the_whole_epoch():
 
 def test_load_ram_keeps_every_event_and_the_stream_order_without_shuffle():
     kw = dict(shuffle_samples=False)
-    ds = SimTelTFDataset([f"g{i}" for i in range(16)], ["n"], Sized, cfg(load_ram=True, **kw)).dataset()
-    labels = [l for _, lab in ds for l in lab.numpy().tolist()]
+    ds = SimTelTFDataset([f"g{i}" for i in range(16)], ["n"], Sized, cfg(load_ram=True, **kw)).numpy_batches()
+    labels = [l for _, lab in ds for l in np.asarray(lab).tolist()]
     assert labels.count(1) == 160 and labels.count(0) == 160
     first, last = labels[:100], labels[-100:]
     assert sum(first) > 80 and sum(last) < 20                    # unshuffled: the class blocks are still there
 
 
 def collect_features(gamma, nsb, extra=None, **kw):
-    ds = SimTelTFDataset(gamma, nsb, FakeOpener, cfg(**kw), extra_files=extra).dataset()
+    ds = SimTelTFDataset(gamma, nsb, FakeOpener, cfg(**kw), extra_files=extra).numpy_batches()
     labels, files, ids = [], [], []
     for feat, lab in ds:
-        labels += lab.numpy().tolist()
+        labels += np.asarray(lab).tolist()
         if "file_index" in feat:
-            files += feat["file_index"].numpy().tolist()
-        ids += feat["event_id"].numpy().tolist()
+            files += np.asarray(feat["file_index"]).tolist()
+        ids += np.asarray(feat["event_id"]).tolist()
     return labels, files, ids
 
 
@@ -181,7 +178,7 @@ def test_each_event_type_has_its_own_cap():
 
 
 def test_stream_stops_once_every_capped_type_is_satisfied():
-    ds = SimTelTFDataset(["g1", "g2"], [], FakeOpener, cfg(max_gamma_samples_total=2)).dataset()
+    ds = SimTelTFDataset(["g1", "g2"], [], FakeOpener, cfg(max_gamma_samples_total=2)).numpy_batches()
     assert sum(len(lab) for _, lab in ds) == 2
 
 
@@ -199,10 +196,10 @@ def test_other_types_follow_the_shower_filters_not_the_nsb_ones():
                 ev[0] = [1, 2]; ev[1] = [ev[1][0], ev[1][0]]; ev[7] = [np.zeros(P)] * 2
                 ev[8] = [{"telescope": 1, "event_id": i, "n_pe": 1.0}, {"telescope": 2, "event_id": i, "n_pe": 1.0}]
                 yield tuple(ev)
-    ds = SimTelTFDataset([], ["n"], TwoTel, cfg(gamma_tel_id_only=2), extra_files={2: ["p"]}).dataset()
+    ds = SimTelTFDataset([], ["n"], TwoTel, cfg(gamma_tel_id_only=2), extra_files={2: ["p"]}).numpy_batches()
     by_label = {}
     for feat, lab in ds:
-        for tel, label in zip(feat["tel_id"].numpy(), lab.numpy()):
+        for tel, label in zip(np.asarray(feat["tel_id"]), np.asarray(lab)):
             by_label.setdefault(int(label), []).append(int(tel))
     assert by_label[2] == [2, 2]                    # the proton read only telescope 2, like a gamma
     assert sorted(by_label[0]) == [1, 1, 2, 2]      # the NSB keeps every telescope
@@ -219,5 +216,5 @@ def test_file_index_points_into_file_list():
 
 
 def test_no_file_index_unless_asked():
-    ds = SimTelTFDataset(["g1"], [], FakeOpener, cfg()).dataset()
+    ds = SimTelTFDataset(["g1"], [], FakeOpener, cfg()).numpy_batches()
     assert all("file_index" not in feat for feat, _ in ds)

@@ -93,9 +93,9 @@ A training script of this kind has five parts, and what matters is the CONTRACT 
    board OWNS); ``npe_weighting`` (a window of n_pe: ``features["npe_channels"]`` ``(B, 3, 4)``, per board ``[label, positive weight, negative weight, in zone]``); ``negative_weights`` and
    ``positive_types`` (the protons are negatives, the muons positives); ``split_nsb`` (noise files split between training and validation, so that a validation shower never sits on a noise
    event the training has seen); ``gamma_rotations`` (a training shower is turned by 0, 120 or 240 degrees, exact symmetries of the camera). ``window`` cuts ``T`` samples of the 50 around the
-   peak, which every shower has at ``TARGET_SAMPLE``. ``train_val_datasets()`` gives the two datasets; each yields ``(features, label)``.
+   peak, which every shower has at ``TARGET_SAMPLE``. ``train_val_datasets()`` gives the two loaders (numpy batches); each yields ``(features, label)``.
 
-2. The packers (``pack``, ``pack_eval``, ``pack_particles``). A dataset yields every feature; Keras wants ``(input, targets)``. A packer is a small ``tf.data`` map from one to the other, and the
+2. The packers (``pack``, ``pack_eval``, ``pack_particles``). A dataset yields every feature; Keras wants ``(input, targets)``. A packer is a small numpy map from one to the other, and the
    same dataset is mapped three times because three consumers read it differently: ``pack`` for the loss (``[target, weight]`` per board, from ``bce_target_and_weight``), ``pack_eval`` for
    ``ExactMetrics`` (the hard label and "in zone", per EVENT, protons left out), ``pack_particles`` for ``ParticleRates`` (the type of every event). The keys of the target dicts are the NAMES of
    model outputs.
@@ -159,8 +159,9 @@ import os
 import sys
 
 import keras_hexagdly as hgly
-import tensorflow as tf
-from tensorflow import keras
+import keras
+import numpy as np
+from keras import ops
 
 from triggerkit.cascade import Fixed
 from triggerkit.data import RealNoise, Simulation, TriggerDataset
@@ -185,7 +186,7 @@ TARGET_EBOPS = 2.5e6                            # --model hgq2: size the quantiz
 
 def in_window(n_pe):
     """1 for N_LOW <= n_pe <= N_HIGH, else 0: the ``shape`` of the ``NpeWeighting``. ``n_pe`` is ``(B, 3)`` here, one value per board."""
-    return tf.cast(tf.logical_and(n_pe >= N_LOW, n_pe <= N_HIGH), tf.float32)
+    return ops.cast(ops.logical_and(n_pe >= N_LOW, n_pe <= N_HIGH), "float32")
 
 
 def make_dataset(gammas, protons, muons, noise, max_samples, proton_weight):
@@ -284,27 +285,27 @@ def make_model():
 def weighted_bce(y_true, y_pred):
     """Binary cross-entropy on the board logits. ``y_true`` is ``(B, 3, 2)`` = ``[target, weight]`` per board; a board of weight 0 does not count."""
     target, weight = y_true[..., 0], y_true[..., 1]
-    bce = tf.nn.sigmoid_cross_entropy_with_logits(labels=target, logits=y_pred)
-    return tf.math.divide_no_nan(tf.reduce_sum(weight * bce), tf.reduce_sum(weight))
+    bce = ops.binary_crossentropy(target, y_pred, from_logits=True)
+    return ops.divide_no_nan(ops.sum(weight * bce), ops.sum(weight))
 
 
 def waveform(features):
-    return tf.reshape(tf.cast(features["waveform"], tf.float32), (-1, N_PATCHES, T))
+    return features["waveform"].astype(np.float32).reshape(-1, N_PATCHES, T)             # a numpy batch
 
 
 def pack(features, label):
     """What the loss reads: per board ``[target, weight]`` (``(B, 3, 2)``). The ``trigger`` output has no loss."""
     target, weight = bce_target_and_weight(features["npe_channels"])                        # (B, 3) each
-    return waveform(features), {"board_logits": tf.stack([target, weight], axis=-1)}
+    return waveform(features), {"board_logits": np.stack([target, weight], axis=-1)}
 
 
 def pack_eval(features, label):
     """What ``ExactMetrics`` reads, per EVENT: the hard label (gamma or muon) and "at least one board is in the n_pe window". The protons are left out (the cut is set on the NSB alone)."""
     channels = features["npe_channels"]                                                     # (B, 3, 4)
     keep = features["particle"] != PARTICLES["proton"]
-    targets = {"trigger": tf.reduce_max(channels[..., 0], axis=1)[:, None],
-               "in_zone": tf.reduce_max(channels[..., 3], axis=1)[:, None]}
-    return tf.boolean_mask(waveform(features), keep), {name: tf.boolean_mask(value, keep) for name, value in targets.items()}
+    targets = {"trigger": channels[..., 0].max(axis=1)[:, None],
+               "in_zone": channels[..., 3].max(axis=1)[:, None]}
+    return waveform(features)[keep], {name: value[keep] for name, value in targets.items()}
 
 
 def pack_particles(features, label):
@@ -336,10 +337,10 @@ def main():
     keras.utils.set_random_seed(SEED)
 
     dataset = make_dataset(files["gammas"], files["protons"], files["muons"], files["noise"], args.max_samples, args.proton_weight)
-    raw_train, raw_val = dataset.train_val_datasets()
-    train_ds, val_ds = (d.map(pack, num_parallel_calls=tf.data.AUTOTUNE) for d in (raw_train, raw_val))
-    eval_train, eval_val = (d.map(pack_eval, num_parallel_calls=tf.data.AUTOTUNE) for d in (raw_train, raw_val))
-    particles_val = raw_val.map(pack_particles, num_parallel_calls=tf.data.AUTOTUNE)
+    raw_train, raw_val = dataset.train_val_datasets()                       # numpy batches (keras.utils.PyDataset), under any Keras backend
+    train_ds, val_ds = (d.map(pack) for d in (raw_train, raw_val))
+    eval_train, eval_val = (d.map(pack_eval) for d in (raw_train, raw_val))
+    particles_val = raw_val.map(pack_particles)
 
     quantized = args.model == "hgq2"
     model = make_hgq2_model() if quantized else make_model()
