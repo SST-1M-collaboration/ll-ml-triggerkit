@@ -614,11 +614,17 @@ class SimTelTFDataset:
             feat_arrays[k] = feat_arrays[k][perm]
         return feat_arrays, labels_arr[perm]
 
-    def _dataset_from_ram(
+    def _file_label_pairs(self) -> List[Tuple[str, int]]:
+        """Every source file with its label, in the order ``dataset()`` reads them."""
+        return ([(f, 1) for f in self.gamma_files] + [(f, 0) for f in self.nsb_files] +
+                [(f, label) for label in sorted(self.extra_files) for f in self.extra_files[label]])
+
+    def _ensure_ram_cache(
         self,
         file_label_pairs: List[Tuple[str, int]],
         rng: np.random.Generator,
-    ) -> tf.data.Dataset:
+    ) -> Tuple[Dict[str, np.ndarray], np.ndarray]:
+        """The split as numpy arrays ``(features, labels)``, read once (``load_ram``) and kept: the cache of the ``tf.data`` path and of ``ram_arrays``."""
         # ensure quotas exist when dataset() was bypassed (defensive)
         if not self._quota:
             self._reset_quotas()
@@ -636,8 +642,22 @@ class SimTelTFDataset:
             if self.cfg.shuffle_samples or self.cfg.permute_cache:
                 feat_arrays, labels_arr = self._permute_cached_split(feat_arrays, labels_arr)
             self._ram_cache = (feat_arrays, labels_arr)
+        return self._ram_cache
 
-        feat_arrays, labels_arr = self._ram_cache
+    def ram_arrays(self) -> Tuple[Dict[str, np.ndarray], np.ndarray]:
+        """The split as numpy arrays ``(features, labels)`` (``load_ram=True``): the same events, in the same order, as the cache ``dataset()`` builds, without any
+        ``tf.data``. For a loader that is not TensorFlow's (:mod:`triggerkit.data.keras_dataset`)."""
+        if not self.cfg.load_ram:
+            raise ValueError("ram_arrays() reads the whole split into memory: it needs config.load_ram=True")
+        self._reset_quotas()
+        return self._ensure_ram_cache(self._file_label_pairs(), np.random.default_rng(self.cfg.seed))
+
+    def _dataset_from_ram(
+        self,
+        file_label_pairs: List[Tuple[str, int]],
+        rng: np.random.Generator,
+    ) -> tf.data.Dataset:
+        feat_arrays, labels_arr = self._ensure_ram_cache(file_label_pairs, rng)
         # host memory on purpose: with a GPU visible, the default placement copies the whole
         # cached split to the device as one constant and runs out of GPU memory on large splits
         with tf.device("/CPU:0"):

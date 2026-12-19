@@ -7,11 +7,14 @@ layers are thin, serializable wrappers over ``keras.ops`` reductions.
 
 None of these need ``keras_hexagdly`` -- only the hex convolutions themselves
 do, so the grid remap and pooling stay import-safe.
+
+Written with ``keras.ops`` only: they run under any Keras backend (TensorFlow, JAX, PyTorch). The constant tables (scatter matrix, cell indices) are kept
+as numpy arrays and turned into a tensor of the backend inside ``call``.
 """
 
+import keras
 import numpy as np
-import tensorflow as tf
-from tensorflow import keras
+from keras import ops
 
 from triggerkit.models.boards import CameraBoardSplitter
 from triggerkit.models.grid import GridTransform
@@ -64,16 +67,14 @@ class ScatterToGrid(keras.layers.Layer):
             self.scatter_matrix = None
             self.H = None if H is None else int(H)
             self.W = None if W is None else int(W)
-            self._M = None
         else:
             self.scatter_matrix = np.asarray(scatter_matrix, dtype=np.float32)
             self.H = int(H)
-            self.W = int(W)
-            self._M = tf.constant(self.scatter_matrix)  # (P, H*W)
+            self.W = int(W)                                # scatter_matrix: (P, H*W)
 
     @property
     def bound(self):
-        return self._M is not None
+        return self.scatter_matrix is not None
 
     def bind_geometry(self, geometry):
         """Fit the grid from a camera geometry and fill the scatter matrix in place.
@@ -87,7 +88,6 @@ class ScatterToGrid(keras.layers.Layer):
         grid = GridTransform(geometry)
         self.scatter_matrix = np.asarray(grid.scatter_matrix(), dtype=np.float32)
         self.H, self.W = int(grid.H), int(grid.W)
-        self._M = tf.constant(self.scatter_matrix)
         return self
 
     @classmethod
@@ -100,19 +100,19 @@ class ScatterToGrid(keras.layers.Layer):
         )
 
     def call(self, x):
-        if self._M is None:
+        if not self.bound:
             raise RuntimeError(
                 "ScatterToGrid is unbound: no camera geometry. Put it in a "
                 "SequentialBody / build_chain (which calls bind_geometry with "
                 "chain.geom), or construct it via ScatterToGrid.from_geometry().")
         _check_time_window(self, x.shape[-1])
-        x = tf.cast(x, tf.float32)                       # (B, P, S)
+        x = ops.cast(x, "float32")                       # (B, P, S)
         t0 = self.time_skip
         t1 = None if self.time_window is None else t0 + self.time_window
         x = x[:, :, t0:t1]                               # (B, P, T)
-        x = tf.transpose(x, [0, 2, 1])                   # (B, T, P)
-        g = tf.linalg.matmul(x, self._M)                 # (B, T, H*W)
-        return tf.reshape(g, [-1, tf.shape(g)[1], self.H, self.W, 1])
+        x = ops.transpose(x, (0, 2, 1))                  # (B, T, P)
+        g = ops.matmul(x, ops.convert_to_tensor(self.scatter_matrix))      # (B, T, H*W)
+        return ops.reshape(g, (-1, ops.shape(g)[1], self.H, self.W, 1))
 
     def compute_output_shape(self, input_shape):
         _check_time_window(self, input_shape[-1])                  # when the number of samples is known, a window that does not fit is refused when the model is BUILT, not at its first batch
@@ -148,11 +148,10 @@ class GridToPatches(keras.layers.Layer):
         self.H = None if H is None else int(H)
         self.W = None if W is None else int(W)
         self.cell_index = None if cell_index is None else np.asarray(cell_index, dtype=np.int64)
-        self._cells = None if self.cell_index is None else tf.constant(self.cell_index)
 
     @property
     def bound(self):
-        return self._cells is not None
+        return self.cell_index is not None
 
     def bind_geometry(self, geometry):
         if self.bound:
@@ -160,7 +159,6 @@ class GridToPatches(keras.layers.Layer):
         grid = GridTransform(geometry)
         self.H, self.W = int(grid.H), int(grid.W)
         self.cell_index = (grid.row_idx * grid.W + grid.col_idx).astype(np.int64)
-        self._cells = tf.constant(self.cell_index)
         return self
 
     @classmethod
@@ -168,10 +166,10 @@ class GridToPatches(keras.layers.Layer):
         return cls(**kwargs).bind_geometry(geometry)
 
     def call(self, x):
-        if self._cells is None:
+        if not self.bound:
             raise RuntimeError("GridToPatches is unbound: use GridToPatches.from_geometry().")
-        flat = tf.reshape(x, [-1, self.H * self.W])                  # (B, H*W)
-        return tf.gather(flat, self._cells, axis=1)                   # (B, P)
+        flat = ops.reshape(x, (-1, self.H * self.W))                 # (B, H*W)
+        return ops.take(flat, ops.convert_to_tensor(self.cell_index.astype(np.int32)), axis=1)      # (B, P)
 
     def compute_output_shape(self, input_shape):
         return (input_shape[0], len(self.cell_index))
@@ -193,7 +191,7 @@ class SubtractPedestal(keras.layers.Layer):
 
     def call(self, inputs):
         waveform, pedestal = inputs
-        return (tf.cast(waveform, tf.float32) - tf.cast(pedestal, tf.float32)[:, :, None]) * self.scale
+        return (ops.cast(waveform, "float32") - ops.cast(pedestal, "float32")[:, :, None]) * self.scale
 
     def compute_output_shape(self, input_shape):
         return input_shape[0]
@@ -229,7 +227,7 @@ class ScatterToBoards(keras.layers.Layer):
         self.H = None if H is None else int(H)
         self.W = None if W is None else int(W)
         self.cell_index = None
-        self._M = None
+        self._matrix = None                                         # numpy (K, P, H*W), one-hot: the cell of each patch on each board
         if cell_index is not None:
             self._set_cells(cell_index)
 
@@ -241,11 +239,11 @@ class ScatterToBoards(keras.layers.Layer):
         matrix[board, patch, cell_index[board, patch]] = 1.0
         self.cell_index = cell_index
         self.n_boards = int(n_boards)
-        self._M = tf.constant(matrix)                               # (K, P, H*W)
+        self._matrix = matrix                                       # (K, P, H*W)
 
     @property
     def bound(self):
-        return self._M is not None
+        return self._matrix is not None
 
     def bind_geometry(self, geometry):
         """Split the camera in boards from a 432-patch geometry. No-op if already bound."""
@@ -261,17 +259,17 @@ class ScatterToBoards(keras.layers.Layer):
         return cls(time_skip=time_skip, time_window=time_window, **kwargs).bind_geometry(geometry)
 
     def call(self, x):
-        if self._M is None:
+        if not self.bound:
             raise RuntimeError(
                 "ScatterToBoards is unbound: no camera geometry. Put it in a SequentialBody / "
                 "build_chain (which calls bind_geometry with chain.geom), or construct it via "
                 "ScatterToBoards.from_geometry().")
         _check_time_window(self, x.shape[-1])
-        x = tf.cast(x, tf.float32)                                  # (B, P, S)
+        x = ops.cast(x, "float32")                                  # (B, P, S)
         t1 = None if self.time_window is None else self.time_skip + self.time_window
-        x = tf.transpose(x[:, :, self.time_skip:t1], [0, 2, 1])     # (B, T, P)
-        g = tf.einsum("btp,kpc->bktc", x, self._M)                  # (B, K, T, H*W)
-        return tf.reshape(g, [-1, tf.shape(g)[2], self.H, self.W, 1])
+        x = ops.transpose(x[:, :, self.time_skip:t1], (0, 2, 1))    # (B, T, P)
+        g = ops.einsum("btp,kpc->bktc", x, ops.convert_to_tensor(self._matrix))      # (B, K, T, H*W)
+        return ops.reshape(g, (-1, ops.shape(g)[2], self.H, self.W, 1))
 
     def compute_output_shape(self, input_shape):
         _check_time_window(self, input_shape[-1])
@@ -306,11 +304,10 @@ class BoardGridToPatches(keras.layers.Layer):
         self.W = None if W is None else int(W)
         self.n_boards = int(n_boards)
         self.flat_index = None if flat_index is None else np.asarray(flat_index, dtype=np.int64)
-        self._index = None if self.flat_index is None else tf.constant(self.flat_index)
 
     @property
     def bound(self):
-        return self._index is not None
+        return self.flat_index is not None
 
     def bind_geometry(self, geometry):
         if self.bound:
@@ -321,7 +318,6 @@ class BoardGridToPatches(keras.layers.Layer):
         patch = np.arange(own.shape[1])
         self.H, self.W, self.n_boards = splitter.H, splitter.W, own.shape[0]
         self.flat_index = (owner * splitter.H * splitter.W + cells[owner, patch]).astype(np.int64)
-        self._index = tf.constant(self.flat_index)
         return self
 
     @classmethod
@@ -329,10 +325,10 @@ class BoardGridToPatches(keras.layers.Layer):
         return cls(**kwargs).bind_geometry(geometry)
 
     def call(self, x):
-        if self._index is None:
+        if not self.bound:
             raise RuntimeError("BoardGridToPatches is unbound: use BoardGridToPatches.from_geometry().")
-        flat = tf.reshape(x, [-1, self.n_boards * self.H * self.W])     # (B, K*H*W)
-        return tf.gather(flat, self._index, axis=1)                       # (B, P)
+        flat = ops.reshape(x, (-1, self.n_boards * self.H * self.W))    # (B, K*H*W)
+        return ops.take(flat, ops.convert_to_tensor(self.flat_index.astype(np.int32)), axis=1)      # (B, P)
 
     def compute_output_shape(self, input_shape):
         batch = None if input_shape[0] is None else input_shape[0] // self.n_boards
@@ -354,7 +350,7 @@ class UnfoldBoards(keras.layers.Layer):
         self.n_boards = int(n_boards)
 
     def call(self, x):
-        return tf.reshape(x, [-1, self.n_boards] + list(x.shape[1:]))
+        return ops.reshape(x, (-1, self.n_boards) + tuple(x.shape[1:]))
 
     def compute_output_shape(self, input_shape):
         batch = None if input_shape[0] is None else input_shape[0] // self.n_boards

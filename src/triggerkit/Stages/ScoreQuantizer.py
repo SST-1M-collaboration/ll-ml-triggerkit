@@ -1,8 +1,9 @@
-import tensorflow as tf
+import keras
+from keras import ops
 
 
-@tf.keras.utils.register_keras_serializable(package="Trigger")
-class ScoreQuantizer(tf.keras.layers.Layer):
+@keras.utils.register_keras_serializable(package="Trigger")
+class ScoreQuantizer(keras.layers.Layer):
     """
     Quantize a score tensor into integer-like codes using explicit edges.
 
@@ -64,10 +65,11 @@ class ScoreQuantizer(tf.keras.layers.Layer):
         return (self.stage_type(), self.get_params())
 
     def call(self, inputs):
-        score = tf.cast(inputs, tf.float32)
-        edges = tf.constant(self.edges, dtype=tf.float32)
-        crossed_edges = tf.cast(tf.expand_dims(score, axis=-1) >= edges, tf.float32)
-        return tf.reduce_sum(crossed_edges, axis=-1)
+        # keras.ops only: the layer runs under any Keras backend
+        score = ops.cast(inputs, "float32")
+        edges = ops.convert_to_tensor(self.edges, dtype="float32")
+        crossed_edges = ops.cast(ops.expand_dims(score, axis=-1) >= edges, "float32")
+        return ops.sum(crossed_edges, axis=-1)
 
     def get_config(self):
         cfg = super().get_config()
