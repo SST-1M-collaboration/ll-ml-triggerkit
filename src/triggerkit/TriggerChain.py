@@ -12,6 +12,7 @@ from ctapipe.visualization import CameraDisplay
 from ctapipe.instrument import CameraGeometry
 
 import tensorflow as tf
+import keras
 from keras import ops as keras_ops
 
 import matplotlib.pyplot as plt
@@ -1461,10 +1462,71 @@ class TriggerChain:
     except Exception:
         pass
 
+    def _compiled_forward():
+        """``(predict, thresholds)`` or ``None``: one COMPILED call of the chain per batch, ``predict(inputs)`` -> numpy ``[output, score in front of each threshold]``.
+
+        The chain used to be called layer by layer for every batch and fold (an eager call, whose fixed cost per call was about 40 % of a statistics run), and the
+        score was read back from an attribute the threshold layer wrote. Here the scores are outputs of a model whose predict function is compiled once. No XLA
+        (``jit_compile=False``): the graph runs the kernels of the eager call, so the scores are the same numbers. ``None`` when the chain is not a Keras functional
+        model whose thresholds can be read this way (a test double, a hand-made model): the eager call is used then.
+        """
+        if not isinstance(self.model, keras.Model):       # an object that wraps the model and wants to be CALLED (a recorder in a test): its own call is used
+            return None
+        try:
+            last = self.model.layers[-1]
+            if threshold_layer is not None:
+                thresholds = [threshold_layer]
+            elif isinstance(last, OrMerge):
+                inputs = last.input if isinstance(last.input, (list, tuple)) else [last.input]
+                by_output = {id(layer.output): layer for layer in self.model.layers if isinstance(layer, TrainableThreshold)}
+                thresholds = [by_output.get(id(x)) for x in inputs]
+                if any(t is None for t in thresholds):
+                    thresholds = []                   # a branch that does not end with a threshold: decided on the output (as chain_fired)
+            else:
+                thresholds = []
+            output = self.model.output
+            if isinstance(output, dict):
+                output = next(iter(output.values()))
+            elif isinstance(output, (list, tuple)):
+                output = output[0]
+            forward = keras.Model(self.model.inputs, [output] + [t.input for t in thresholds])
+            forward.compile(jit_compile=False)
+            return forward.predict_on_batch, thresholds
+        except Exception as exc:
+            print(f"The chain is called eagerly (no compiled forward: {type(exc).__name__}: {exc})")
+            return None
+
+    compiled = _compiled_forward()
+
+    def _decided(threshold, score):
+        """The threshold's own comparison of ``score`` (numpy float32) with its tau: what ``TrainableThreshold.hard_decision`` computes."""
+        tau32 = np.float32(threshold.tau.numpy())
+        return score >= tau32 if threshold.comparison == "ge" else score > tau32
+
     def run_model(wf, ped):
         """The chain on a batch: ``(pre-threshold score or None, hard decision uint8)`` per event."""
+        if compiled is not None:
+            return _run_model_compiled(wf, ped)
         with CHAIN_LOCK:                                # the scores are attributes of the layers, written by this call
             return _run_model_locked(wf, ped)
+
+    def _run_model_compiled(wf, ped):
+        predict, thresholds = compiled
+        outputs = predict([wf, ped] if expects_baseline else wf)
+        outputs = outputs if isinstance(outputs, (list, tuple)) else [outputs]
+        n = len(wf)
+        scores = [np.asarray(score, dtype=np.float32).reshape(n, -1) for score in outputs[1:]]
+        if threshold_layer is not None:
+            pre_threshold_score_np = scores[0].max(axis=1)                      # the event score: the max over patches, samples and filters
+            if tau is not None:
+                return pre_threshold_score_np, _decided(threshold_layer, pre_threshold_score_np).astype(np.uint8)
+            return pre_threshold_score_np, _decided(threshold_layer, scores[0]).any(axis=1).astype(np.uint8)
+        if thresholds:                                                          # an OR chain: one of its branches' thresholds passed
+            fired = np.zeros(n, dtype=bool)
+            for threshold, score in zip(thresholds, scores):
+                fired |= _decided(threshold, score).any(axis=1)
+            return None, fired.astype(np.uint8)
+        return None, (np.asarray(outputs[0], dtype=np.float32).reshape(n, -1).max(axis=1) > 0.5).astype(np.uint8)      # no threshold: output > 0.5
 
     def _run_model_locked(wf, ped):
         inp = (wf, ped) if expects_baseline else wf
