@@ -20,8 +20,9 @@ import warnings
 
 import numpy as np
 from sklearn.metrics import roc_auc_score
-from tensorflow import keras
+import keras
 
+from triggerkit.data.keras_dataset import first_batches
 from triggerkit.Statistics.metrics import pick_threshold_from_scores
 
 
@@ -30,7 +31,7 @@ class ExactMetrics(keras.callbacks.Callback):
 
     Parameters
     ----------
-    train_ds, val_ds : tf.data.Dataset or None
+    train_ds, val_ds : batches or None (a loader of ``triggerkit.data.keras_dataset``, or any iterable of batches)
         Batches ``(inputs, targets)``; ``targets[output]`` is the hard 0/1 label, ``(B, 1)``, and ``targets[zone_key]``, when present, the flag "in the n_pe zone".
         ``None`` leaves that split out.
     batches : int
@@ -61,7 +62,7 @@ class ExactMetrics(keras.callbacks.Callback):
 
     def _score(self, dataset):
         scores, labels, zone = [], [], []
-        for x, y in dataset.take(self.batches):
+        for x, y in first_batches(dataset, self.batches):
             # a compiled call, not ``self.model(x)``: the eager call of the quantized hexagonal layers re-materializes their kernels op by op and failed at
             # random on the GPU (InvalidArgumentError in SelectV2 for a batch that works when called again) while the data pipeline was running
             label = np.asarray(y[self.output])

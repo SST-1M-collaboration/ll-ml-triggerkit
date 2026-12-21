@@ -1,8 +1,9 @@
 
 import threading
 
+import keras
 import numpy as np
-import tensorflow as tf
+from keras import ops
 """
 Trainable differentiable threshold layer.
 This layer learns a scalar threshold ``tau`` and converts an input score into a
@@ -19,7 +20,7 @@ import astropy.units as u
 
 
 @register_keras_serializable(package="Trigger")
-class TrainableThreshold(tf.keras.layers.Layer):
+class TrainableThreshold(keras.layers.Layer):
     _COMPARISON_ALIASES = {
         ">": "gt",
         "gt": "gt",
@@ -104,28 +105,28 @@ class TrainableThreshold(tf.keras.layers.Layer):
             name="tau",
             shape=(),
             trainable=True,
-            initializer=tf.keras.initializers.Constant(self.init_tau),
+            initializer=keras.initializers.Constant(self.init_tau),
         )
         super().build(input_shape)
 
     def call(self, score, training=None):
-        score = tf.cast(score, tf.float32)
+        score = ops.cast(score, "float32")
         self.last_score = score  # cache for potential use in loss/metrics
         pre_sigmoid = (score - self.tau) * self.temp
-        soft_output = tf.sigmoid(pre_sigmoid)
+        soft_output = ops.sigmoid(pre_sigmoid)
         self.last_probability = soft_output
         if not self.binary_output:
             return soft_output
 
-        hard_output = tf.cast(self.hard_decision(score), tf.float32)
+        hard_output = ops.cast(self.hard_decision(score), "float32")
         if training:
             # Straight-through estimator: hard values in the forward pass,
             # sigmoid gradients during backpropagation.
-            return soft_output + tf.stop_gradient(hard_output - soft_output)
+            return soft_output + ops.stop_gradient(hard_output - soft_output)
         return hard_output
 
     def hard_decision(self, score):
-        score = tf.cast(score, tf.float32)
+        score = ops.cast(score, "float32")
         if self.comparison == "ge":
             return score >= self.tau
         return score > self.tau
@@ -178,7 +179,7 @@ class TrainableThreshold(tf.keras.layers.Layer):
 
 CHAIN_LOCK = threading.RLock()
 """Held around ``model(x)`` followed by :func:`chain_fired` (or by a read of ``TrainableThreshold.last_score``): the score a threshold keeps is an attribute of the LAYER, written by its own
-``call``, so two threads calling the same model (the gate of ``TriggerDataset(gated_by=...)`` runs in ``tf.py_function`` threads of the data pipeline, the train and validation streams share it) could
+``call``, so two threads calling the same model (the gate of ``TriggerDataset(gated_by=...)`` runs in the threads of the data loaders, the train and validation streams share it) could
 decide on each other's scores. The lock makes "call + decision" one step."""
 
 
@@ -211,8 +212,8 @@ def chain_fired(model, output):
     if thresholds and all(getattr(t, "last_score", None) is not None for t in thresholds):
         fired = np.zeros(n, dtype=bool)
         for t in thresholds:
-            score = tf.reshape(tf.cast(t.last_score, tf.float32), (n, -1))
-            fired |= tf.reduce_any(t.hard_decision(score), axis=1).numpy()
+            score = ops.reshape(ops.cast(t.last_score, "float32"), (n, -1))
+            fired |= np.asarray(ops.convert_to_numpy(ops.any(t.hard_decision(score), axis=1)))
         return fired
-    out = tf.reshape(tf.cast(output, tf.float32), (n, -1))
-    return tf.reduce_max(out, axis=1).numpy() > 0.5
+    out = ops.reshape(ops.cast(output, "float32"), (n, -1))
+    return np.asarray(ops.convert_to_numpy(ops.max(out, axis=1))) > 0.5

@@ -11,8 +11,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-
-pytest.importorskip("tensorflow")
 pytest.importorskip("hgq", reason="needs the qat extra (hgq2)")
 pytest.importorskip("keras_hexagdly", reason="needs the hexcnn / qat extra")
 

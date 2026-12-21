@@ -1,9 +1,10 @@
-import tensorflow as tf
+import keras
+from keras import ops
 from keras.saving import register_keras_serializable
 from triggerkit.Helper.NSBRate import compute_trig_rate_from_pred
 
 @register_keras_serializable(package="Trigger")
-class NSBRateHz(tf.keras.metrics.Metric):
+class NSBRateHz(keras.metrics.Metric):
     """NSB trigger rate in Hz over the batches seen: the fraction of the NSB events (label 0) that fire, divided by the duration of one window.
 
     ``window_size_sec``: the duration of the window the chain looks at, in SECONDS (``chain.window_size``, e.g. 82 x 4 ns = 3.28e-7).

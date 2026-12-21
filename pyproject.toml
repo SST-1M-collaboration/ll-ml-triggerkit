@@ -26,9 +26,16 @@ plotly = ">=6"
 # >= 7: sst1mpipe 0.32 (pyirf 0.14).
 astropy = ">=7"
 setproctitle = "*"
-# The versions the quantized models and their hls4ml export were validated with (qat5-qat8, qat7 ring).
-tensorflow = "~2.20.0"
+# Keras 3: triggerkit is written with keras.ops and runs under any Keras backend (TensorFlow, JAX, PyTorch). It imports none of them itself: install the
+# one you train with (the extras "tensorflow", "torch" or "jax" below) and choose it with KERAS_BACKEND. Under JAX the fixed-point arithmetic needs
+# jax.config.update("jax_enable_x64", True).
 keras = "~3.12.0"
+# The backends, all optional (extras "tensorflow", "torch", "jax"): install the one you train with.
+# tensorflow: the backend the quantized models and their hls4ml export were validated with (qat5-qat8, qat7 ring).
+tensorflow = { version = "~2.20.0", optional = true }
+# torch and jax: the versions the test suite was run with (2026-12). Keras runs PyTorch without compiling the model: several times slower than the two others.
+torch = { version = ">=2.16", optional = true }
+jax = { version = "~0.11.2", optional = true }
 # ~0.32.0: the version sst1mpipe 0.32 is built on (ctapipe 0.33 also reorganised its containers, the simulation converter has not been ported).
 ctapipe = "~0.32.0"
 # The SST-1M analysis chain: it reads the real files (SST1MEventSource.fill_r0_event: pixel and patch order, swapped modules), and its camera matrices and trigger
@@ -54,9 +61,14 @@ triggerkit-merge = "triggerkit.tools.merge:main"
 triggerkit-night-report = "triggerkit.realdata.report:main"
 
 [tool.poetry.extras]
+# The TensorFlow backend of Keras (the one the reference trainings and the hls4ml exports were made with).
+tensorflow = ["tensorflow"]
+torch = ["torch"]
+jax = ["jax"]
 # Hex CNN bodies (models/hexcnn.py, SequentialBody hex layers).
 hexcnn = ["keras-hexagdly"]
-# Fully quantized (HGQ2) models and their hls4ml export; needs the hex layers too.
+# Fully quantized (HGQ2) models and their hls4ml export; needs the hex layers too. No backend: add "tensorflow", "torch" or "jax" (none of these packages needs
+# TensorFlow; the hls4ml exports of the reference models were validated under the TensorFlow backend).
 qat = ["keras-hexagdly", "hgq2", "hls4ml", "quantizers"]
 # sim_telarray viewer (triggerkit-viewer, triggerkit.viewer): the GUI (the reading of simtel files is eventio, a core dependency).
 viewer = ["pyqtgraph", "PyQt5"]

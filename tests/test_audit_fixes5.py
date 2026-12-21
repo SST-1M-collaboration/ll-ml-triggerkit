@@ -5,7 +5,10 @@ import warnings
 
 import h5py
 import numpy as np
+from keras import ops
 import pytest
+from backend_tools import batches_of
+import keras
 
 from synthetic import write_ctapipe_h5
 from triggerkit.data.simulation import Source, copies_of_showers, count_written, denominators_by_file, kept_denominators, read_n_simulated
@@ -85,7 +88,6 @@ def test_a_reader_process_that_died_is_a_failed_file_not_the_end_of_it():
 
 
 def test_when_every_file_of_a_type_is_unreadable_the_statistics_say_so_instead_of_writing_zeros(tmp_path):
-    pytest.importorskip("tensorflow")
     from triggerkit.data import NsbSet, Simulation
     from triggerkit.FileIO.AsyncFileOpener import FileReadError
     from triggerkit.TriggerChain import TriggerChain
@@ -106,21 +108,20 @@ def test_when_every_file_of_a_type_is_unreadable_the_statistics_say_so_instead_o
 
 
 # ---------------------------------------------------------------------------------------------------------------- the decision of a chain
-def _threshold_model(tf, **kw):
+def _threshold_model(**kw):
     from triggerkit.Stages.TrainableThreshold import TrainableThreshold
-    inp = tf.keras.Input((1,))
-    return tf.keras.Model(inp, TrainableThreshold(None, **kw)(inp))
+    inp = keras.Input((1,))
+    return keras.Model(inp, TrainableThreshold(None, **kw)(inp))
 
 
 def test_two_threads_calling_the_same_chain_decide_on_their_own_scores():
-    tf = pytest.importorskip("tensorflow")
     from triggerkit.Stages.TrainableThreshold import CHAIN_LOCK, chain_fired
 
-    model = _threshold_model(tf, init_tau=1.0, temp=1.0, binary_output=True)
+    model = _threshold_model(init_tau=1.0, temp=1.0, binary_output=True)
     wrong = []
 
     def work(value, expected):
-        x = tf.constant(np.full((64, 1), value, dtype="float32"))
+        x = ops.convert_to_tensor(np.full((64, 1), value, dtype="float32"))
         for _ in range(60):
             with CHAIN_LOCK:
                 fired = chain_fired(model, model(x, training=False))
@@ -134,44 +135,40 @@ def test_two_threads_calling_the_same_chain_decide_on_their_own_scores():
 
 
 def test_chain_fired_takes_a_dict_or_list_output():
-    tf = pytest.importorskip("tensorflow")
     from triggerkit.Stages.TrainableThreshold import chain_fired
 
-    model = _threshold_model(tf, init_tau=1.0, temp=1.0, binary_output=True)
-    out = model(tf.constant([[0.0], [2.0]]), training=False)
+    model = _threshold_model(init_tau=1.0, temp=1.0, binary_output=True)
+    out = model(ops.convert_to_tensor([[0.0], [2.0]]), training=False)
     assert chain_fired(model, {"trigger": out}).tolist() == [False, True] and chain_fired(model, [out]).tolist() == [False, True]
 
 
 # ---------------------------------------------------------------------------------------------------------------- the n_pe window and the callbacks
 def test_the_zone_of_the_metrics_can_have_an_upper_bound_like_the_window_of_the_weights():
-    tf = pytest.importorskip("tensorflow")
     from triggerkit.training import NpeWeighting
 
     def window(n):
-        return tf.cast((n >= 50) & (n <= 200), tf.float32)
+        return ops.cast((n >= 50) & (n <= 200), "float32")
 
-    n_pe = tf.constant([49.0, 50.0, 200.0, 201.0, 1e9, float("nan")])
-    label = tf.ones(6)
-    plain = NpeWeighting(50, 200, shape=window, below="ignore", n_cut=50).channels(label, n_pe).numpy()
-    bounded = NpeWeighting(50, 200, shape=window, below="ignore", n_cut=50, n_max=200).channels(label, n_pe).numpy()
+    n_pe = ops.convert_to_tensor([49.0, 50.0, 200.0, 201.0, 1e9, float("nan")])
+    label = ops.ones(6)
+    plain = ops.convert_to_numpy(NpeWeighting(50, 200, shape=window, below="ignore", n_cut=50).channels(label, n_pe))
+    bounded = ops.convert_to_numpy(NpeWeighting(50, 200, shape=window, below="ignore", n_cut=50, n_max=200).channels(label, n_pe))
     assert plain[:, 3].tolist() == [0, 1, 1, 1, 1, 0] and bounded[:, 3].tolist() == [0, 1, 1, 0, 0, 0]       # without n_max a gamma of 1e9 p.e. is counted though its weight is 0
     assert bounded[:, 1].tolist() == [0, 1, 1, 0, 0, 0]
     with pytest.raises(ValueError, match="n_max"):
         NpeWeighting(50, 200, shape=window, n_cut=100, n_max=50)
     nan_window = NpeWeighting(50, 200, shape=lambda n: n * float("nan"), below="ignore", n_cut=50)
-    assert not np.isnan(nan_window.channels(label, n_pe).numpy()).any()                                      # a NaN weight is no weight, not a NaN loss
+    assert not np.isnan(ops.convert_to_numpy(nan_window.channels(label, n_pe))).any()                                      # a NaN weight is no weight, not a NaN loss
 
 
 def test_exact_metrics_does_not_end_the_training_on_an_empty_stream():
-    pytest.importorskip("tensorflow")
-    import tensorflow as tf
     from triggerkit.training.exact_metrics import ExactMetrics
 
     class Model:
         def predict_on_batch(self, x):
             return {"trigger": np.zeros((len(x), 1))}
 
-    empty = tf.data.Dataset.from_tensor_slices((np.zeros((0, 2), "float32"), {"trigger": np.zeros((0, 1), "float32"), "in_zone": np.zeros((0, 1), "float32")})).batch(4)
+    empty = [(np.zeros((0, 2), "float32"), {"trigger": np.zeros((0, 1), "float32"), "in_zone": np.zeros((0, 1), "float32")})]        # a batch every event of which was dropped
     callback = ExactMetrics(empty, empty)
     callback.set_model(Model())
     logs = {}
@@ -180,8 +177,6 @@ def test_exact_metrics_does_not_end_the_training_on_an_empty_stream():
 
 
 def test_particle_rates_calls_the_model_compiled():
-    pytest.importorskip("tensorflow")
-    import tensorflow as tf
     from triggerkit.training import ParticleRates
 
     class Model:
@@ -193,7 +188,7 @@ def test_particle_rates_calls_the_model_compiled():
 
     features = np.concatenate([np.linspace(0, 1, 200), 2.0 + np.linspace(0, 1, 200)])[:, None].astype("float32")
     particle = np.r_[np.zeros(200, int), np.ones(200, int)]
-    stream = tf.data.Dataset.from_tensor_slices((features, {"particle": particle})).batch(50)
+    stream = batches_of((features, {"particle": particle}), 50)
     callback = ParticleRates(stream, nsb_fraction=0.1)
     callback.set_model(Model())
     logs = {}
@@ -202,7 +197,6 @@ def test_particle_rates_calls_the_model_compiled():
 
 
 def test_a_scatter_layer_refuses_a_window_that_does_not_fit_when_the_model_is_built():
-    pytest.importorskip("tensorflow")
     import keras
     from triggerkit.models import ScatterToGrid
     from triggerkit.models.boards import patch_geometry

@@ -1,7 +1,8 @@
 import numpy as np
+from keras import ops
 import pytest
+import keras
 
-tf = pytest.importorskip("tensorflow")
 from ctapipe.instrument import CameraGeometry
 
 from triggerkit.Stages.MovingAverage import TemporalMovingAverage
@@ -21,15 +22,15 @@ def geom():
 
 def test_moving_average_channels_are_independent(geom):
     x = np.random.default_rng(0).random((2, 5, 10, 2)).astype("float32")
-    both = TemporalMovingAverage(geom, window_size=3)(x).numpy()
+    both = ops.convert_to_numpy(TemporalMovingAverage(geom, window_size=3)(x))
     for c in range(2):
-        single = TemporalMovingAverage(geom, window_size=3)(x[..., c]).numpy()
+        single = ops.convert_to_numpy(TemporalMovingAverage(geom, window_size=3)(x[..., c]))
         np.testing.assert_allclose(both[..., c], single, atol=1e-6)
 
 
 def test_moving_average_values(geom):
     x = np.zeros((1, 1, 6), "float32"); x[0, 0, 2] = 3.0
-    y = TemporalMovingAverage(geom, window_size=3)(x).numpy()[0, 0]
+    y = ops.convert_to_numpy(TemporalMovingAverage(geom, window_size=3)(x))[0, 0]
     np.testing.assert_allclose(y, [0, 1, 1, 1, 0, 0], atol=1e-6)
 
 
@@ -42,7 +43,7 @@ def test_threshold_name_and_params_before_build(geom):
 @pytest.mark.parametrize("comparison,expected", [("gt", [0, 0, 1]), ("ge", [0, 1, 1])])
 def test_threshold_hard_decision(geom, comparison, expected):
     t = TrainableThreshold(geom, init_tau=2.0, binary_output=True, comparison=comparison)
-    out = t(tf.constant([[1.0], [2.0], [3.0]])).numpy().ravel()
+    out = ops.convert_to_numpy(t(ops.convert_to_tensor([[1.0], [2.0], [3.0]]))).ravel()
     assert out.tolist() == expected
 
 
@@ -53,14 +54,14 @@ def test_threshold_config_roundtrip(geom):
 
 
 def test_or_merge_is_logical_or_on_bits():
-    out = OrMerge()([tf.constant([[0.0], [1.0], [0.0], [1.0]]),
-                     tf.constant([[0.0], [0.0], [1.0], [1.0]])]).numpy().ravel()
+    out = ops.convert_to_numpy(OrMerge()([ops.convert_to_tensor([[0.0], [1.0], [0.0], [1.0]]),
+                     ops.convert_to_tensor([[0.0], [0.0], [1.0], [1.0]])])).ravel()
     assert out.tolist() == [0, 1, 1, 1]
 
 
 def test_score_quantizer_codes():
     sq = ScoreQuantizer(edges=[32, 98, 164])
-    out = sq(tf.constant([0.0, 31.9, 32.0, 100.0, 164.0, 999.0])).numpy()
+    out = ops.convert_to_numpy(sq(ops.convert_to_tensor([0.0, 31.9, 32.0, 100.0, 164.0, 999.0])))
     assert out.tolist() == [0, 0, 1, 2, 3, 3]
     with pytest.raises(ValueError):
         ScoreQuantizer(edges=[3, 3])
@@ -76,30 +77,30 @@ def test_scatter_to_grid_compact_config_roundtrip():
     # a model saved with the old (full matrix) config must still load
     old = dict(cfg); old.pop("cell_index"); old["scatter_matrix"] = M.tolist()
     assert np.array_equal(ScatterToGrid.from_config(old).scatter_matrix, M)
-    x = tf.random.normal((2, 6, 5))
+    x = keras.random.normal((2, 6, 5))
     assert layer(x).shape == (2, 4, 3, 4, 1)
 
 
 def test_softmax_pool_serializable_and_hard_at_inference():
     p = TrainSoftMaxPool2D(beta=3.0)
     assert TrainSoftMaxPool2D.from_config(p.get_config()).beta == 3.0
-    x = tf.random.normal((2, 4, 5, 3))
-    np.testing.assert_allclose(p(x, training=False).numpy(), tf.reduce_max(x, axis=[1, 2]).numpy())
+    x = keras.random.normal((2, 4, 5, 3))
+    np.testing.assert_allclose(ops.convert_to_numpy(p(x, training=False)), ops.convert_to_numpy(ops.max(x, axis=[1, 2])))
 
 
 def test_pairwise_auc_loss_and_metric_agree_on_perfect_ranking():
-    y = tf.constant([1, 1, 0, 0], tf.float32)
-    good = tf.constant([[3.0], [2.0], [0.0], [-1.0]])
+    y = ops.convert_to_tensor([1, 1, 0, 0], "float32")
+    good = ops.convert_to_tensor([[3.0], [2.0], [0.0], [-1.0]])
     bad = -good
     loss = PairwiseAUCLossMulti(sharpness=1.0)
     assert float(loss(y, good)) < float(loss(y, bad))
     m = PerFilterPairwiseAUCMetric(1, column=0); m.update_state(y, good)
     assert float(m.result()) == 1.0
-    m1 = PairwiseAUCMetric(); m1.update_state(y, tf.reshape(bad, [-1]))
+    m1 = PairwiseAUCMetric(); m1.update_state(y, ops.reshape(bad, [-1]))
     assert float(m1.result()) == 0.0
 
 
 def test_soft_or_probabilistic_or():
-    out = SoftOr(taus=[0.0, 0.0], temps=[1000.0, 1000.0])([tf.constant([[1.0], [-1.0], [-1.0]]),
-                                                         tf.constant([[-1.0], [1.0], [-1.0]])])
-    np.testing.assert_allclose(out.numpy().ravel(), [1, 1, 0], atol=1e-6)
+    out = SoftOr(taus=[0.0, 0.0], temps=[1000.0, 1000.0])([ops.convert_to_tensor([[1.0], [-1.0], [-1.0]]),
+                                                         ops.convert_to_tensor([[-1.0], [1.0], [-1.0]])])
+    np.testing.assert_allclose(np.asarray(out).ravel(), [1, 1, 0], atol=1e-6)

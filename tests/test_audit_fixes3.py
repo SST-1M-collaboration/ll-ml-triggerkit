@@ -172,7 +172,6 @@ def test_the_default_telescope_is_the_one_of_the_converted_files(pipeline_files)
 
 
 def test_a_telescope_filter_that_matches_nothing_warns_instead_of_dropping_the_showers_silently(pipeline_files):
-    pytest.importorskip("tensorflow")
     from triggerkit.FileIO.FileOpenerCTAO import SimTelTFDataset, SimTelTFDatasetConfig
     gamma, nsb = pipeline_files
     cfg = SimTelTFDatasetConfig(gamma_tel_id_only=2, load_ram=False, batch_size=8, repeat=False)
@@ -182,7 +181,6 @@ def test_a_telescope_filter_that_matches_nothing_warns_instead_of_dropping_the_s
 
 
 def test_an_unexpected_error_in_a_file_is_said_and_the_other_files_keep_streaming(pipeline_files):
-    pytest.importorskip("tensorflow")
     from triggerkit.FileIO.FileOpenerCTAO import SimTelTFDataset, SimTelTFDatasetConfig
     gamma, _ = pipeline_files
 
@@ -200,7 +198,6 @@ def test_an_unexpected_error_in_a_file_is_said_and_the_other_files_keep_streamin
 
 
 def test_a_watched_training_type_is_read_on_its_validation_files_only(pipeline_files):
-    pytest.importorskip("tensorflow")
     from triggerkit.data import Simulation, TriggerDataset
     gamma, nsb = pipeline_files
     ds = TriggerDataset(Simulation(gamma=gamma, nsb=nsb), batch_size=8, percent_validation=0.5, load_ram=False, watch=["gamma"])
@@ -209,53 +206,43 @@ def test_a_watched_training_type_is_read_on_its_validation_files_only(pipeline_f
 
 
 def test_rotations_turn_a_raw_r0_with_the_pixel_table_consistently_with_the_patches():
-    tf = pytest.importorskip("tensorflow")
     from sst1mpipe.trigger import TriggerEmulator
+    from triggerkit.augment import rotation_index
     from triggerkit.camera import sst1m
     from triggerkit.data import TriggerDataset
+    from triggerkit.data.keras_dataset import rotate
     from triggerkit.data.simulation import PARTICLES
-    ds = TriggerDataset.__new__(TriggerDataset)
-    ds.gamma_rotations, ds.seed = (0, 120, 240), 1
-    from triggerkit.augment import rotation_index
     from triggerkit.models.boards import patch_geometry
-    ds._rotation_index = np.stack([np.arange(432)] + [rotation_index(patch_geometry(), r) for r in (120, 240)])
-    ds._pixel_rotation_index = np.stack([np.arange(sst1m.N_PIXELS)] + [rotation_index(TriggerDataset._pixel_geometry(), r) for r in (120, 240)])
-    ds._real_noise = lambda: None
+    patches = np.stack([np.arange(432)] + [rotation_index(patch_geometry(), r) for r in (120, 240)])
+    pixels = np.stack([np.arange(sst1m.N_PIXELS)] + [rotation_index(TriggerDataset._pixel_geometry(), r) for r in (120, 240)])
     rng = np.random.default_rng(0)
     raw = rng.integers(90, 200, (6, 1, sst1m.N_PIXELS, 4)).astype(np.uint16)
     ped = np.full((6, sst1m.N_PIXELS), 100, np.int32)
-    feats = {"waveform": tf.constant(raw), "pedestal": tf.constant(ped), "particle": tf.constant([PARTICLES["gamma"]] * 6, tf.int32)}
-    out, _ = next(iter(ds._rotate_gammas(tf.data.Dataset.from_tensors((feats, tf.zeros(6, tf.int32))))))
-    turned = out["waveform"].numpy()
+    feats = {"waveform": raw.copy(), "pedestal": ped.copy(), "particle": np.full(6, PARTICLES["gamma"], np.int32)}
+    out, _ = rotate(patches, pixels, every_row=False)(feats, np.zeros(6, np.int32), np.random.default_rng(1))
+    turned = np.asarray(out["waveform"])
     assert turned.shape == raw.shape                                                       # it was cut to (6, 1, 432, 4)
     for b in range(6):
-        alpha_of_turned = TriggerEmulator._compute_trigger_traces(turned[b, 0].astype(np.float32), out["pedestal"].numpy()[b].astype(np.float32))
+        alpha_of_turned = TriggerEmulator._compute_trigger_traces(turned[b, 0].astype(np.float32), np.asarray(out["pedestal"])[b].astype(np.float32))
         alpha = TriggerEmulator._compute_trigger_traces(raw[b, 0].astype(np.float32), ped[b].astype(np.float32))
-        candidates = [alpha[perm] for perm in ds._rotation_index]
+        candidates = [alpha[perm] for perm in patches]
         assert any(np.array_equal(alpha_of_turned, c) for c in candidates)              # the FADC of the turned pixels is the turned FADC
 
 
 def test_on_a_real_noise_the_nsb_rows_are_turned_too():
-    tf = pytest.importorskip("tensorflow")
-    from triggerkit.data import TriggerDataset
+    from triggerkit.data.keras_dataset import rotate
     from triggerkit.data.simulation import PARTICLES
-    ds = TriggerDataset.__new__(TriggerDataset)
-    ds.seed = 1
-    ds._rotation_index = np.stack([np.arange(432), np.roll(np.arange(432), 1)])
-    ds._pixel_rotation_index = np.stack([np.arange(1296), np.roll(np.arange(1296), 1)])
+    patches = np.stack([np.arange(432), np.roll(np.arange(432), 1)])
+    pixels = np.stack([np.arange(1296), np.roll(np.arange(1296), 1)])
     wf = np.tile(np.arange(432, dtype=np.uint16)[None, None, :, None], (64, 1, 1, 2))
-    feats = {"waveform": tf.constant(wf), "particle": tf.constant([PARTICLES["nsb"]] * 64, tf.int32)}
-    batch = tf.data.Dataset.from_tensors((feats, tf.zeros(64, tf.int32)))
-    ds._real_noise = lambda: None
-    out, _ = next(iter(ds._rotate_gammas(batch)))
-    assert np.array_equal(out["waveform"].numpy(), wf)                                     # simulated NSB: never turned
-    ds._real_noise = lambda: object()
-    out, _ = next(iter(ds._rotate_gammas(batch)))
-    assert not np.array_equal(out["waveform"].numpy(), wf)                                 # real noise: turned like the merged gammas
+    batch = lambda: ({"waveform": wf.copy(), "particle": np.full(64, PARTICLES["nsb"], np.int32)}, np.zeros(64, np.int32))
+    out, _ = rotate(patches, pixels, every_row=False)(*batch(), np.random.default_rng(1))
+    assert np.array_equal(np.asarray(out["waveform"]), wf)                                     # simulated NSB: never turned
+    out, _ = rotate(patches, pixels, every_row=True)(*batch(), np.random.default_rng(1))
+    assert not np.array_equal(np.asarray(out["waveform"]), wf)                                 # real noise: turned like the merged gammas
 
 
 def test_real_nsb_files_need_no_r1_table(tmp_path):
-    pytest.importorskip("tensorflow")
     from triggerkit.FileIO.FileOpenerCTAOHDF5 import FileOpenerCTAOHDF5 as FileOpenerCTAO
     from triggerkit.FileIO.FileOpenerCTAO import SimTelTFDataset, SimTelTFDatasetConfig
     real = write_real_raw_h5(tmp_path / "real.hdf5", n_events=4)

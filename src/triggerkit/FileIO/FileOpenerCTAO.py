@@ -6,15 +6,12 @@ import numpy as np
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
-import tensorflow as tf
 
-# FileType / FileOpenerCTAO / AsyncFileOpenerProcess live in their own,
-# TensorFlow-free module -- see AsyncFileOpener.py's docstring for why (short
-# version: AsyncFileOpenerProcess must spawn, not fork, its worker processes
-# to avoid a fork-after-CUDA-init hang, and spawning from a module that
-# imports tensorflow at top level would re-pay a full TF+CUDA init in every
-# spawned worker). Re-exported here since most of the codebase imports them
-# from this module.
+
+
+# FileType / FileOpenerCTAO / AsyncFileOpenerProcess live in their own module, which imports no deep-learning backend -- see AsyncFileOpener.py's docstring
+# for why (short version: AsyncFileOpenerProcess must spawn, not fork, its worker processes to avoid a fork-after-CUDA-init hang, and a spawned worker
+# imports the module it is defined in). Re-exported here since most of the codebase imports them from this module.
 from triggerkit.FileIO.paths import normalize_files
 from triggerkit.FileIO.AsyncFileOpener import (  # noqa: F401
     FileType,
@@ -25,25 +22,68 @@ from triggerkit.FileIO.AsyncFileOpener import (  # noqa: F401
 
 
 def iterate_batches(dataset):
-    """Iterate a tf.data stream, turning a worker's read failure into ``FileReadError``.
+    """Iterate the batches of a dataset. Kept for the scripts that used it when the batches came from ``tf.data`` (it turned a reader's failure, which
+    TensorFlow wrapped in its own error, back into ``FileReadError``): the numpy batches raise ``FileReadError`` as it is."""
+    return iter(dataset)
 
-    tf.data wraps any exception raised inside a Python generator into a generic
-    ``tf.errors.UnknownError`` whose text merely contains the original one. This
-    wrapper re-raises it as :class:`FileReadError` (original text kept, cause
-    chained) so callers can ``except FileReadError`` instead of string-matching.
-    Other errors pass through untouched.
-    """
-    iterator = iter(dataset)
-    while True:
+
+def prefetch_batches(batches, size=8):
+    """Iterate ``batches`` (an iterator) from a background thread, ``size`` batches ahead: the files are read while the caller works on the previous batch (what
+    a ``prefetch``). An error of the reader is raised in the caller, at the batch where it happened. Leaving the loop early closes the reader."""
+    import queue
+    import threading
+
+    done, stop, ready = object(), threading.Event(), queue.Queue(maxsize=max(int(size), 1))
+
+    def put(item):
+        while not stop.is_set():
+            try:
+                ready.put(item, timeout=0.2)
+                return True
+            except queue.Full:
+                continue
+        return False
+
+    def produce():
+        iterator = None
         try:
-            item = next(iterator)
-        except StopIteration:
-            return
-        except tf.errors.OpError as exc:
-            if "FileReadError" in str(exc):
-                raise FileReadError(str(exc)) from exc
-            raise
-        yield item
+            iterator = iter(batches)
+            for item in iterator:
+                if not put((item, None)):
+                    return
+            put((done, None))
+        except BaseException as exc:                     # handed to the caller, raised there
+            put((done, exc))
+        finally:
+            close = getattr(iterator, "close", None)
+            if close is not None:
+                try:
+                    close()
+                except Exception:
+                    pass
+
+    thread = threading.Thread(target=produce, name="triggerkit-prefetch", daemon=True)
+    thread.start()
+    try:
+        while True:
+            item, error = ready.get()
+            if error is not None:
+                raise error
+            if item is done:
+                return
+            yield item
+    finally:
+        stop.set()
+
+
+class _Passes:
+    """An iterable whose every iteration starts a new pass: ``make()`` gives the iterator of one pass."""
+
+    def __init__(self, make):
+        self._make = make
+
+    def __iter__(self):
+        return self._make()
 
 
 @dataclass
@@ -170,7 +210,8 @@ class SimTelTFDatasetConfig:
 
 class SimTelTFDataset:
     """
-    Streams simtel-derived waveforms into a tf.data.Dataset using:
+    Streams simtel-derived waveforms as numpy events and batches (:meth:`numpy_batches`, :meth:`ram_arrays`; the name is historical: there is no
+    ``tf.data`` and no TensorFlow here) using:
       - gamma_files => label 1
       - nsb_file(s) => label 0
       - extra_files => the labels of the other event types (2 = proton, 3 = muon), read like the gammas
@@ -234,7 +275,7 @@ class SimTelTFDataset:
         """Refill the per-label sample quotas.
 
         Called both when the pipeline is built AND at the start of every pass
-        through the streaming generator. The second one matters: tf.data assumes
+        through the streaming generator. The second one matters: a caller assumes
         a dataset can be iterated more than once (a second epoch, a counting
         pass, a callback taking a sample), but the quotas used to be filled only
         at build time, so any second pass started already exhausted and silently
@@ -255,28 +296,12 @@ class SimTelTFDataset:
         """Events held in RAM once ``dataset()`` has loaded them (``load_ram=True``), else ``None``: what a caller needs to tell Keras how many batches an epoch has."""
         return None if self._ram_cache is None else int(len(self._ram_cache[1]))
 
-    def dataset(self) -> tf.data.Dataset:
-        self._reset_quotas()
-
-        rng = np.random.default_rng(self.cfg.seed)
-
-        file_label_pairs: List[Tuple[str, int]] = (
-            [(f, 1) for f in self.gamma_files] +
-            [(f, 0) for f in self.nsb_files] +
-            [(f, label) for label in sorted(self.extra_files) for f in self.extra_files[label]]
-        )
-
-        if self.cfg.load_ram:
-            ds = self._dataset_from_ram(file_label_pairs, rng)
-            ds = ds.padded_batch(
-                self.cfg.batch_size,
-                padded_shapes=self._padded_shapes(),
-                padding_values=self._padding_values(),
-                drop_remainder=False
-            )
-            ds = self._true_signal_to_float32(ds)
-            ds = self._maybe_apply_nsb_roll(ds)
-            return ds.prefetch(tf.data.AUTOTUNE)
+    def _stream_factory(self, file_label_pairs=None, rng=None):
+        """The generator FUNCTION of the streamed events ``(features, label)``, numpy, one event at a time: the files in their order (or interleaved), the caps, the
+        passes (``repeat``). What :meth:`numpy_batches` batches. Each call of the returned function is one
+        iteration over the dataset, with quotas of its own; the file-order draws go on from one iteration to the next (``rng``) unless ``reseed_each_pass``."""
+        file_label_pairs = self._file_label_pairs() if file_label_pairs is None else file_label_pairs
+        rng = np.random.default_rng(self.cfg.seed) if rng is None else rng
 
         def one_pass(pairs, pass_rng, quota):
             if self.cfg.interleave_files and self.cfg.interleave_labels:
@@ -319,43 +344,143 @@ class SimTelTFDataset:
                                   "events): the stream ends here instead of starting again forever", RuntimeWarning, stacklevel=2)
                     break
 
-        ds = tf.data.Dataset.from_generator(
-            infinite_generator,
-            output_signature=self._output_signature()
-        )
+        return infinite_generator
 
-        if self.cfg.ignore_errors:
-            # WARNING:tensorflow:From FileOpenerCTAO.py:704: ignore_errors (from tensorflow.python.data.experimental.ops.error_ops) is deprecated and will be removed in a future version.
-            # ds = ds.apply(tf.data.experimental.ignore_errors())
-            ds = ds.ignore_errors()
+    def numpy_batches(self):
+        """The dataset as numpy batches ``(features, labels)``: an iterable, and every iteration over it is a new pass over the files (with quotas of its
+        own, so two passes open at the same time do not take each other's events). See :meth:`_numpy_batch_iterator` for what a pass gives."""
+        return _Passes(self._numpy_batch_iterator)
 
-        if self.cfg.shuffle_samples:
-            ds = ds.shuffle(
-                self.cfg.sample_shuffle_buffer,
-                seed=self.cfg.seed,
-                reshuffle_each_iteration=True
-            )
+    def dataset(self):
+        """:meth:`numpy_batches` under the name it always had (it was a ``tf.data`` pipeline): the same batches, as numpy arrays."""
+        return self.numpy_batches()
 
-        ds = ds.padded_batch(
-            self.cfg.batch_size,
-            padded_shapes=self._padded_shapes(),
-            padding_values=self._padding_values(),
-            drop_remainder=False
-        )
-        ds = self._true_signal_to_float32(ds)
-        ds = self._maybe_apply_nsb_roll(ds)
+    def _numpy_batch_iterator(self):
+        """Iterate the dataset as numpy batches ``(features, labels)``: the events of the files (caps, interleave and passes of the config), in batches of ``batch_size``
+        (the last one can be short).
 
-        return ds.prefetch(tf.data.AUTOTUNE)
+        Every feature has the type of :meth:`_numpy_dtypes`. Events of different shapes in a batch are padded to the largest.
+        ``shuffle_samples`` shuffles in a buffer of ``sample_shuffle_buffer`` events and ``nsb_roll_augment`` rolls the NSB rows: the draws are numpy's.
+        With ``ignore_errors`` a reader that fails ends the stream with a warning; without it the error is raised as it is.
+        """
+        if self.cfg.load_ram:
+            yield from self._numpy_batches_from_ram()
+            return
+        self._reset_quotas()
+        # the draws of a pass (file order, shuffle buffer, NSB roll) are those of its number: a new epoch is not the previous one again, unless
+        # ``reseed_each_pass`` (a validation: the same batches at every pass)
+        count = self.__dict__.get("_numpy_stream_passes", 0)
+        self._numpy_stream_passes = count + 1
+        drawn = 0 if self.cfg.reseed_each_pass else count
+        stream = self._stream_factory(rng=np.random.default_rng(self.cfg.seed if drawn == 0 else [int(self.cfg.seed), drawn]))
+        dtypes, padding = self._numpy_dtypes(), self._numpy_padding()
+        batch_size = int(self.cfg.batch_size)
 
-    def _true_signal_to_float32(self, ds: tf.data.Dataset) -> tf.data.Dataset:
-        """The true signal travels and is shuffled as float16 (what the file stores); the batches the models see are float32."""
-        if not self.cfg.emit_true_signal:
-            return ds
+        def events():
+            generator = stream()
+            try:
+                yield from generator
+            except Exception as exc:
+                if not self.cfg.ignore_errors:
+                    raise
+                warnings.warn(f"ignore_errors=True: the stream ends on {type(exc).__name__}: {exc}", RuntimeWarning, stacklevel=2)
+            finally:
+                generator.close()
 
-        def to_float32(features, label):
-            return {**features, "true_signal": tf.cast(features["true_signal"], tf.float32)}, label
+        def shuffled(items):
+            if not self.cfg.shuffle_samples:
+                yield from items
+                return
+            draw, buffer = np.random.default_rng(self.cfg.seed if drawn == 0 else [int(self.cfg.seed), drawn, 1]), []
+            for item in items:
+                if len(buffer) < int(self.cfg.sample_shuffle_buffer):
+                    buffer.append(item)
+                    continue
+                k = int(draw.integers(len(buffer)))
+                out, buffer[k] = buffer[k], item
+                yield out
+            draw.shuffle(buffer)
+            yield from buffer
 
-        return ds.map(to_float32)
+        def stack(values, key):
+            arrays = [np.asarray(v, dtype=dtypes[key]) for v in values]
+            shapes = {a.shape for a in arrays}
+            if len(shapes) == 1:
+                return np.stack(arrays)
+            largest = tuple(max(shape[d] for shape in shapes) for d in range(arrays[0].ndim))
+            out = np.full((len(arrays),) + largest, padding[key], dtype=dtypes[key])
+            for row, a in enumerate(arrays):
+                out[(row,) + tuple(slice(0, n) for n in a.shape)] = a
+            return out
+
+        def batch(rows, index):
+            features = {key: stack([f[key] for f, _ in rows], key) for key in dtypes if key != "label"}
+            labels = np.asarray([label for _, label in rows], dtype=dtypes["label"])
+            if self.cfg.emit_true_signal:
+                features["true_signal"] = features["true_signal"].astype(np.float32)
+            if self.cfg.nsb_roll_augment:
+                from triggerkit.data.keras_dataset import nsb_roll
+
+                features, labels = nsb_roll(features, labels, np.random.default_rng([int(self.cfg.nsb_roll_seed), drawn, index]))
+            return features, labels
+
+        rows, index = [], 0
+        for item in shuffled(events()):
+            rows.append(item)
+            if len(rows) == batch_size:
+                yield batch(rows, index)
+                rows, index = [], index + 1
+        if rows:
+            yield batch(rows, index)
+
+    def _numpy_batches_from_ram(self):
+        """:meth:`numpy_batches` of a split read into RAM (``load_ram``): the cached events, in their order or (``shuffle_samples``) in a new random order of the
+        whole split at every pass; ``repeat`` goes on for ever. The NSB roll draws again at every pass unless ``reseed_each_pass``."""
+        from triggerkit.data.keras_dataset import nsb_roll
+
+        features, labels = self.ram_arrays()
+        n, size = len(labels), int(self.cfg.batch_size)
+        while True:
+            count = self.__dict__.get("_numpy_passes", 0)
+            self._numpy_passes = count + 1
+            order = np.random.default_rng([int(self.cfg.seed), count]).permutation(n) if self.cfg.shuffle_samples else None
+            for index, start in enumerate(range(0, n, size)):
+                rows = slice(start, min(start + size, n)) if order is None else np.sort(order[start:start + size])
+                batch = {key: (value[rows].copy() if order is None else value[rows]) for key, value in features.items()}      # a copy: the roll writes in place
+                batch_labels = labels[rows].copy()
+                if self.cfg.emit_true_signal:
+                    batch["true_signal"] = batch["true_signal"].astype(np.float32)
+                if self.cfg.nsb_roll_augment:
+                    drawn = 0 if self.cfg.reseed_each_pass else count
+                    batch, batch_labels = nsb_roll(batch, batch_labels, np.random.default_rng([int(self.cfg.nsb_roll_seed), drawn, index]))
+                yield batch, batch_labels
+            if not self.cfg.repeat:
+                return
+
+    def _numpy_dtypes(self):
+        """``{feature: numpy dtype}`` (and ``"label"``) of an event: the types of :meth:`_output_signature`."""
+        dtypes = {"waveform": np.uint16, "pedestal": np.int32, "n_pe": np.float32, "event_id": np.int64, "tel_id": np.int32}
+        if self.cfg.emit_file_index:
+            dtypes["file_index"] = np.int32
+        if self.cfg.emit_true_image:
+            dtypes["true_image"] = np.float32
+        if self.cfg.emit_peak_time:
+            dtypes["peak_time"] = np.float32
+        if self.cfg.emit_true_signal:
+            dtypes["true_signal"] = np.float16
+        if self.cfg.crop is not None:
+            dtypes["window_start"] = dtypes["t_trig"] = np.int64
+        if self.cfg.include_event_features:
+            for key in self.cfg.event_feature_keys:
+                dtypes[key] = np.float32
+        dtypes["label"] = np.int32
+        return dtypes
+
+    def _numpy_padding(self):
+        """``{feature: value}`` a shorter event is padded with in a batch: the values of :meth:`_padding_values`."""
+        padding = {key: 0 for key in self._numpy_dtypes()}
+        padding.update({"n_pe": -1.0, "event_id": -1, "tel_id": -1, "file_index": -1, "window_start": -1, "t_trig": -1})
+        return padding
 
     def _zeros_signal(self, shape) -> np.ndarray:
         """The all-zero true signal of the NSB, one read-only array per shape (it was allocated again for every NSB event)."""
@@ -366,60 +491,6 @@ class SimTelTFDataset:
             zeros.flags.writeable = False
             cache[shape] = zeros
         return cache[shape]
-
-    def _maybe_apply_nsb_roll(self, ds: tf.data.Dataset) -> tf.data.Dataset:
-        """Give each NSB row a fresh, independent random pixel-index rotation.
-
-        Runs after padded_batch so the shift is drawn per batch (not once for
-        the whole dataset like nsb_roll_copies' fixed +1,+2,+3... sequence),
-        and per row within the batch, so two NSB events in the same batch get
-        different rotations. tf.random.Generator.from_seed makes the sequence
-        of draws reproducible for a given nsb_roll_seed across runs, while
-        still varying batch to batch within one run.
-        """
-        if not self.cfg.nsb_roll_augment:
-            return ds
-        rng = tf.random.Generator.from_seed(self.cfg.nsb_roll_seed)
-
-        def _roll_batch(features, label):
-            wf = features["waveform"]   # (B, C, P, S)
-            ped = features["pedestal"]  # (B, P)
-            P = tf.shape(wf)[2]
-            B = tf.shape(wf)[0]
-
-            # One random shift per row; same shift applied to waveform and
-            # pedestal so a pixel's ADC trace and its pedestal move together.
-            if self.cfg.reseed_each_pass:
-                # a stateless draw keyed by the batch (its event ids), so that every pass gives the same shifts to the same batch
-                key = tf.cast(tf.math.floormod(tf.reduce_sum(features["event_id"]), 2_000_003), tf.int32)
-                shifts = tf.random.stateless_uniform((B,), seed=tf.stack([tf.constant(int(self.cfg.nsb_roll_seed) % 2_000_003, tf.int32), key]), minval=0, maxval=P, dtype=tf.int32)
-            else:
-                shifts = rng.uniform((B,), minval=0, maxval=P, dtype=tf.int32)
-            is_nsb = tf.equal(label, 0)
-            # a gamma row gets the identity permutation: one gather per array does the job of "gather the rolled copy, then pick it with
-            # tf.where", which copied every array (the waveform and the maps) twice
-            roll_idx = tf.math.floormod(tf.range(P)[None, :] - shifts[:, None], P)  # (B, P)
-            roll_idx = tf.where(is_nsb[:, None], roll_idx, tf.range(P)[None, :])
-
-            features = dict(features)
-            features["waveform"] = tf.gather(wf, roll_idx, axis=2, batch_dims=1)
-            features["pedestal"] = tf.gather(ped, roll_idx, batch_dims=1)
-
-            # Any per-pixel truth map must follow the same permutation, or it
-            # desynchronises from the waveform. NSB carries an all-zero map so
-            # this is numerically a no-op today, but it keeps the maps correct
-            # if the roll is ever applied to gammas too.
-            for key in ("true_image", "peak_time", "true_signal"):
-                if key in features:
-                    features[key] = tf.gather(features[key], roll_idx, batch_dims=1)       # axis 1 = pixels, also for the (B, P, S) true signal
-            return features, label
-
-        # Sequential on purpose: the seeded Generator is stateful, so parallel
-        # calls would draw in a nondeterministic order and break the
-        # "reproducible for a given nsb_roll_seed" guarantee above.
-        return ds.map(_roll_batch, num_parallel_calls=1)
-
-    # ---------- Internals ----------
 
     @staticmethod
     def _to_float_or_nan(v: Any) -> float:
@@ -614,11 +685,17 @@ class SimTelTFDataset:
             feat_arrays[k] = feat_arrays[k][perm]
         return feat_arrays, labels_arr[perm]
 
-    def _dataset_from_ram(
+    def _file_label_pairs(self) -> List[Tuple[str, int]]:
+        """Every source file with its label, in the order ``dataset()`` reads them."""
+        return ([(f, 1) for f in self.gamma_files] + [(f, 0) for f in self.nsb_files] +
+                [(f, label) for label in sorted(self.extra_files) for f in self.extra_files[label]])
+
+    def _ensure_ram_cache(
         self,
         file_label_pairs: List[Tuple[str, int]],
         rng: np.random.Generator,
-    ) -> tf.data.Dataset:
+    ) -> Tuple[Dict[str, np.ndarray], np.ndarray]:
+        """The split as numpy arrays ``(features, labels)``, read once (``load_ram``) and kept: the cache of ``ram_arrays``."""
         # ensure quotas exist when dataset() was bypassed (defensive)
         if not self._quota:
             self._reset_quotas()
@@ -636,24 +713,15 @@ class SimTelTFDataset:
             if self.cfg.shuffle_samples or self.cfg.permute_cache:
                 feat_arrays, labels_arr = self._permute_cached_split(feat_arrays, labels_arr)
             self._ram_cache = (feat_arrays, labels_arr)
+        return self._ram_cache
 
-        feat_arrays, labels_arr = self._ram_cache
-        # host memory on purpose: with a GPU visible, the default placement copies the whole
-        # cached split to the device as one constant and runs out of GPU memory on large splits
-        with tf.device("/CPU:0"):
-            ds = tf.data.Dataset.from_tensor_slices((feat_arrays, labels_arr))
-
-        if self.cfg.repeat:
-            ds = ds.repeat()
-
-        if self.cfg.shuffle_samples:
-            ds = ds.shuffle(
-                self.cfg.sample_shuffle_buffer,
-                seed=self.cfg.seed,
-                reshuffle_each_iteration=True
-            )
-
-        return ds
+    def ram_arrays(self) -> Tuple[Dict[str, np.ndarray], np.ndarray]:
+        """The split as numpy arrays ``(features, labels)`` (``load_ram=True``): the same events, in the same order, at every call.
+        What the loaders of :mod:`triggerkit.data.keras_dataset` batch."""
+        if not self.cfg.load_ram:
+            raise ValueError("ram_arrays() reads the whole split into memory: it needs config.load_ram=True")
+        self._reset_quotas()
+        return self._ensure_ram_cache(self._file_label_pairs(), np.random.default_rng(self.cfg.seed))
 
     def _iter_one_file(
         self,
@@ -664,7 +732,7 @@ class SimTelTFDataset:
     ) -> Iterator[Tuple[Dict[str, np.ndarray], np.ndarray]]:
         """Stream one file; a file that cannot be read costs only itself.
 
-        A generator that raises is dead, and tf.data (or the RAM loader) would
+        A generator that raises is dead, and its caller (a stream, or the RAM loader) would
         then end the WHOLE dataset. So a FileReadError is confined here: with
         ignore_errors the rest of that file is skipped (the opener already
         warned loudly) and the other files keep streaming; otherwise it raises.
@@ -688,7 +756,7 @@ class SimTelTFDataset:
                 f"and continuing with the other files ({str(exc).splitlines()[0]})",
                 RuntimeWarning, stacklevel=2)
         except Exception as exc:
-            # any other error would kill the generator, and tf.data's ignore_errors would then end the whole dataset WITHOUT a word: say it, and skip only this file
+            # any other error would kill the generator, and the whole dataset would end with it: say it, and skip only this file
             if not self.cfg.ignore_errors:
                 raise
             self.skipped_files[simtel_file] = {"label": int(label), "events": events, "reason": f"{type(exc).__name__}: {exc}".splitlines()[0]}
@@ -935,82 +1003,6 @@ class SimTelTFDataset:
                 f"{simtel_file!r}: no event of telescope {tel_filter} (tel_id_only / gamma_tel_id_only), the file holds telescope(s) {sorted(tels_seen)}: "
                 f"none of its showers is read", RuntimeWarning, stacklevel=2)
 
-    def _output_signature(self):
-        feat = {
-            "waveform": tf.TensorSpec(shape=(None, None, None), dtype=tf.uint16),
-            "pedestal": tf.TensorSpec(shape=(None,), dtype=tf.int32),
-            "n_pe": tf.TensorSpec(shape=(), dtype=tf.float32),
-            "event_id": tf.TensorSpec(shape=(), dtype=tf.int64),
-            "tel_id": tf.TensorSpec(shape=(), dtype=tf.int32),
-        }
-        if self.cfg.emit_file_index:
-            feat["file_index"] = tf.TensorSpec(shape=(), dtype=tf.int32)
-        if self.cfg.emit_true_image:
-            feat["true_image"] = tf.TensorSpec(shape=(None,), dtype=tf.float32)
-        if self.cfg.emit_peak_time:
-            feat["peak_time"] = tf.TensorSpec(shape=(None,), dtype=tf.float32)
-        if self.cfg.emit_true_signal:
-            feat["true_signal"] = tf.TensorSpec(shape=(None, None), dtype=tf.float16)          # float32 once batched
-        if self.cfg.crop is not None:
-            feat["window_start"] = tf.TensorSpec(shape=(), dtype=tf.int64)
-            feat["t_trig"] = tf.TensorSpec(shape=(), dtype=tf.int64)
-        if self.cfg.include_event_features:
-            for k in self.cfg.event_feature_keys:
-                feat[k] = tf.TensorSpec(shape=(), dtype=tf.float32)
-
-        return (feat, tf.TensorSpec(shape=(), dtype=tf.int32))
-
-    def _padded_shapes(self):
-        feat_shapes = {
-            "waveform": [None, None, None],
-            "pedestal": [None],
-            "n_pe": [],
-            "event_id": [],
-            "tel_id": [],
-        }
-        if self.cfg.emit_file_index:
-            feat_shapes["file_index"] = []
-        if self.cfg.emit_true_image:
-            feat_shapes["true_image"] = [None]
-        if self.cfg.emit_peak_time:
-            feat_shapes["peak_time"] = [None]
-        if self.cfg.emit_true_signal:
-            feat_shapes["true_signal"] = [None, None]
-        if self.cfg.crop is not None:
-            feat_shapes["window_start"] = []
-            feat_shapes["t_trig"] = []
-        if self.cfg.include_event_features:
-            for k in self.cfg.event_feature_keys:
-                feat_shapes[k] = []
-        return (feat_shapes, [])
-
-    def _padding_values(self):
-        feat_vals = {
-            "waveform": tf.constant(0, tf.uint16),
-            "pedestal": tf.constant(0, tf.int32),
-            "n_pe": tf.constant(-1.0, tf.float32),
-            "event_id": tf.constant(-1, tf.int64),
-            "tel_id": tf.constant(-1, tf.int32),
-        }
-        if self.cfg.emit_file_index:
-            feat_vals["file_index"] = tf.constant(-1, tf.int32)
-        if self.cfg.emit_true_image:
-            feat_vals["true_image"] = tf.constant(0.0, tf.float32)
-        if self.cfg.emit_peak_time:
-            feat_vals["peak_time"] = tf.constant(0.0, tf.float32)
-        if self.cfg.emit_true_signal:
-            feat_vals["true_signal"] = tf.constant(0.0, tf.float16)
-        if self.cfg.crop is not None:
-            feat_vals["window_start"] = tf.constant(-1, tf.int64)
-            feat_vals["t_trig"] = tf.constant(-1, tf.int64)
-        if self.cfg.include_event_features:
-            for k in self.cfg.event_feature_keys:
-                feat_vals[k] = tf.constant(0.0, tf.float32)
-        return (feat_vals, tf.constant(0, tf.int32))
-
-    # ---------- Global quota helpers ----------
-    # ``quota`` is the pass's own ``{label: events still allowed}`` (a streaming pass has one, see dataset()); None: the dataset's
-    # ``self._quota`` (the RAM loader, which reads once)
     def _consume_quota(self, label: int, quota: Optional[Dict[int, Optional[int]]] = None) -> bool:
         quota = self._quota if quota is None else quota
         remaining = quota.get(int(label))

@@ -4,10 +4,12 @@ trigger chain.
 It is a thin facade over ``SimTelTFDataset`` / ``SimTelTFDatasetConfig`` (the
 streaming reader already used by ``TriggerChain.train_chain``). It owns the file
 lists and every dataset knob, does the train/val split (fold-aware for
-cross-validation), and hands back the two raw ``tf.data`` pipelines of
-``(features, label)`` pairs. Turning those into the exact ``(inputs, y)`` tuples a
-model expects (the "pack" step) stays in ``TriggerChain`` because it depends on
-the model signature, not on the data.
+cross-validation), and hands back the two loaders of ``(features, label)`` numpy
+batches (``train_val_datasets()``: a ``keras.utils.PyDataset`` each, see
+:mod:`triggerkit.data.keras_dataset`; Keras takes them under any backend). Turning
+those into the exact ``(inputs, y)`` tuples a model expects (the "pack" step) is a
+function of a numpy batch given by the caller (``TriggerChain`` has its own),
+because it depends on the model signature, not on the data.
 
 Design points agreed for the package refactor:
 
@@ -57,7 +59,6 @@ Design points agreed for the package refactor:
 import warnings
 
 import numpy as np
-import tensorflow as tf
 
 from triggerkit.alignment import plan_sources
 from triggerkit.cascade import Full
@@ -77,15 +78,6 @@ DEFAULT_EVENT_FEATURE_KEYS = (
     "n_pe", "ev_time", "energy", "azimuth", "altitude",
     "h_first_int", "xmax", "xcore", "ycore",
 )
-
-
-def _cut_true_signal(out):
-    """The true signal comes on the whole datacube: bring it to the window of the waveform (same samples, from ``window_start``)."""
-    if "true_signal" not in out:
-        return
-    length = tf.shape(out["waveform"])[-1]
-    samples = out["window_start"][:, None] + tf.range(length, dtype=out["window_start"].dtype)[None, :]          # (B, L)
-    out["true_signal"] = tf.gather(out["true_signal"], samples, axis=2, batch_dims=1)
 
 
 class TriggerDataset:
@@ -125,7 +117,7 @@ class TriggerDataset:
     watch : sequence of str or Watch, or None
         Sources evaluated, not learned from (``"proton"``, ``"muon"``, or ``"gamma"``; a type the training reads is watched on its validation files):
         :meth:`watch_datasets` gives one
-        ``tf.data`` per entry, read like the validation gammas (not shuffled, no NSB), every batch carrying ``features["particle"]``.
+        loader per entry, read like the validation gammas (not shuffled, no NSB), every batch carrying ``features["particle"]``.
     watch_max : int or None
         Cap on the events READ per watched source (``None``: all). A capped source is only a sample of the written events: a
         statistic that divides by the simulated total has to scale it by the same fraction (the statistics step does).
@@ -560,13 +552,9 @@ class TriggerDataset:
                         raise ValueError(f"{path!r}: the true_signal table has no {true_signal} column (it was converted before the layout 'true_signal_r0 / true_signal_r0_alpha'): convert it "
                                          "again with `triggerkit-convert --true-signal`")
 
-    def _dataset(self, gamma_files, *, training, extra_files=None):
-        """Raw ``tf.data`` of ``(features, label)`` for a gamma-file subset.
-
-        ``features`` is the dict emitted by ``SimTelTFDataset`` (waveform,
-        pedestal, event_id, tel_id, and the scalar event features). Packing to
-        model inputs happens downstream.
-        """
+    def _reader(self, gamma_files, *, training, extra_files=None):
+        """``(reader, static)``: the ``SimTelTFDataset`` of a gamma-file subset, its files checked, and whether the window is cut by the reader (``static``: it does not
+        depend on the event). What the loaders of :mod:`triggerkit.data.keras_dataset` read from."""
         real_noise = self._real_noise()
         if real_noise is not None:
             self._check_real_noise(real_noise)
@@ -591,144 +579,7 @@ class TriggerDataset:
             config=config,
             extra_files={PARTICLES[p]: files for p, files in (extra_files or {}).items() if files},
         )
-        ds = reader.dataset()
-        # read from RAM, the number of events is known, so the number of full batches too: _full_batches tells it to tf.data, whose filter would otherwise
-        # make it unknown (Keras then warns "Your input ran out of data" at the end of every epoch). Not with a gate or a trigger alignment: they drop events.
-        self._known_events = reader.n_cached_events if not self.gated_by and not (self._plans is not None and self._drops_events(self._plans)) else None
-        if self.extra_types:
-            ds = self._particle_codes(ds)                     # the codes of the reader's labels, before they become binary
-        if self.gated_by:
-            ds = self._gate(ds)
-        if self._plans is not None:
-            ds = self._full_batches(ds) if static else self._align(ds, self._plans)
-        if self.extra_types:
-            ds = self._binary_label(ds)
-        else:
-            ds = self._particle_codes(ds)
-        if training and self._rotation_index is not None:
-            ds = self._rotate_gammas(ds)               # before the board labels: they are computed from the rotated true image
-        if self.npe_weighting is not None:         # before the board labels replace the event label: the channels come from the gamma flag
-            ds = self._npe_channels(ds)
-        ds = self._board_labels(ds) if self.split == "board" else ds
-        files = {"gamma": list(gamma_files), "nsb": list(nsb_files), **{p: list(f) for p, f in (extra_files or {}).items()}}
-        self._splits = {**getattr(self, "_splits", {}), ("train" if training else "val"): {"files": files, "ds": ds, "in_ram": reader.n_cached_events is not None}}
-        return ds
-
-    def _align(self, ds, plans, label_names=None):
-        """Bring the events to the window: cut (or align on the fly) the waveforms, drop what the upstream chain does not fire on, re-batch.
-
-        Adds ``features["t_trig"]`` (the trigger sample, -1 when the source is not aligned) and ``features["window_start"]``.
-        """
-        names = label_names or {PARTICLES[p]: p for p in PARTICLES}
-        if not self._drops_events(plans) and self._tf_cut_possible(plans.values()):
-            # nothing is refused and the cut is the same arithmetic for every event: tensor operations, no Python function in the pipeline
-            cutter = self._tf_cutter({code: plans[name] for code, name in names.items() if name in plans})
-            return self._full_batches(ds.map(cutter))
-
-        def apply(wf, ped, label):
-            wf, ped, label = wf.numpy(), ped.numpy(), label.numpy().reshape(-1)
-            keep, parts_wf, parts_ped, trig, start = [], [], [], [], []
-            for code in np.unique(label):
-                rows = np.flatnonzero(label == code)
-                res = plans[names[int(code)]].apply(wf[rows, 0], ped[rows])
-                ok = res["passed"]
-                keep.append(rows[ok]); parts_wf.append(res["wf"]); parts_ped.append(res["ped"])
-                trig.append(res["t_trig"][ok]); start.append(res["start"][ok])
-            order = np.argsort(np.concatenate(keep), kind="stable") if keep else np.zeros(0, dtype=np.int64)
-            cat = lambda parts, empty: np.concatenate(parts)[order] if parts else empty
-            return (np.concatenate(keep)[order].astype(np.int64),
-                    cat(parts_wf, np.zeros((0, wf.shape[2], 0), np.uint16))[:, None],
-                    cat(parts_ped, np.zeros((0, wf.shape[2]), np.int32)),
-                    cat(trig, np.zeros(0, np.int64)).astype(np.int64), cat(start, np.zeros(0, np.int64)).astype(np.int64))
-
-        def align(features, label):
-            keep, wf, ped, trig, start = tf.py_function(apply, [features["waveform"], features["pedestal"], label],
-                                                       [tf.int64, features["waveform"].dtype, features["pedestal"].dtype, tf.int64, tf.int64])
-            keep.set_shape([None]); trig.set_shape([None]); start.set_shape([None])
-            wf.set_shape([None, 1, None, None]); ped.set_shape([None, None])
-            if not drops:
-                # every event passes (nothing is aligned on a trigger): ``keep`` is the identity, so no feature is copied by a gather
-                out = dict(features)
-                out["waveform"], out["pedestal"], out["t_trig"], out["window_start"] = wf, ped, trig, start
-                _cut_true_signal(out)
-                return out, label
-            out = {key: tf.gather(value, keep) for key, value in features.items()}
-            out["waveform"], out["pedestal"], out["t_trig"], out["window_start"] = wf, ped, trig, start
-            _cut_true_signal(out)
-            return out, tf.gather(label, keep)
-
-        drops = self._drops_events(plans)
-        ds = ds.map(align)
-        if drops:
-            # the number of survivors changes: re-batch to full batches
-            return ds.unbatch().batch(self.batch_size, drop_remainder=True).prefetch(tf.data.AUTOTUNE)
-        return self._full_batches(ds)
-
-    def _full_batches(self, ds):
-        """Only the batches of ``batch_size`` events, with that size static: the last one can be short, and XLA does not compile it."""
-        size = self.batch_size
-        ds = ds.filter(lambda features, label: tf.equal(tf.shape(label)[0], size))
-        known = getattr(self, "_known_events", None)
-        if known is not None:
-            ds = ds.apply(tf.data.experimental.assert_cardinality(known // size))     # every batch is full but the last one: N // size full batches (checked by tf.data while it reads)
-
-        def static_batch(features, label):
-            return ({key: tf.ensure_shape(value, [size] + value.shape[1:].as_list()) for key, value in features.items()},
-                    tf.ensure_shape(label, [size] + label.shape[1:].as_list()))
-
-        return ds.map(static_batch).prefetch(tf.data.AUTOTUNE)
-
-    @staticmethod
-    def _tf_cut_possible(plans):
-        """True when the cut can be written in tensor operations: every source has the same window length (or none cuts: ``Full``)."""
-        lengths = {None if isinstance(plan.window, Full) else int(plan.window.length) for plan in plans}
-        return len(lengths) == 1
-
-    @staticmethod
-    def _tf_cutter(plan_of_code, single=None):
-        """``map`` function that cuts a batch to the window of its sources (``{label code: SourcePlan}``, or one ``single`` plan for every row).
-
-        The arithmetic of :meth:`triggerkit.alignment.SourcePlan.static_cut`, on tensors: ``features["waveform"]`` ``(B, 1, P, T)`` -> ``(B, 1, P, L)``,
-        ``window_start`` and ``t_trig`` ``(B,)`` int64, the true signal cut with it. A window that leaves the datacube is an error.
-        """
-        some = single if single is not None else next(iter(plan_of_code.values()))
-        length = None if isinstance(some.window, Full) else int(some.window.length)
-
-        def start_and_trigger(plan, n_t):
-            if plan.mode == "given":
-                window = plan.window
-                start = tf.constant(plan.at - window.offset, tf.int64)
-                if window.clamp:
-                    start = tf.clip_by_value(start, tf.constant(0, tf.int64), n_t - window.length)
-                return start, tf.constant(plan.at, tf.int64)
-            if isinstance(plan.window, Full):
-                return tf.constant(0, tf.int64), tf.constant(-1, tf.int64)
-            return tf.constant(plan.window.start, tf.int64), tf.constant(-1, tf.int64)
-
-        def cut(features, label):
-            wf = features["waveform"]                                                  # (B, 1, P, T)
-            n_t = tf.cast(tf.shape(wf)[-1], tf.int64)
-            n_rows = tf.shape(wf)[0]
-            if single is not None:
-                start, trig = start_and_trigger(single, n_t)
-                start, trig = tf.fill([n_rows], start), tf.fill([n_rows], trig)
-            else:
-                pairs = [start_and_trigger(plan_of_code[code], n_t) if code in plan_of_code else (tf.constant(-1, tf.int64), tf.constant(-1, tf.int64))
-                         for code in range(len(PARTICLES))]
-                rows = tf.cast(tf.reshape(label, (-1,)), tf.int32)
-                start, trig = (tf.gather(tf.stack([pair[i] for pair in pairs]), rows) for i in (0, 1))
-            width = n_t if length is None else tf.constant(length, tf.int64)
-            inside = tf.logical_and(tf.reduce_all(start >= 0), tf.reduce_all(start + width <= n_t))
-            tf.debugging.Assert(inside, ["the window leaves the datacube (or a source has no plan): window starts", start, "datacube samples", n_t])
-            out = dict(features)
-            if length is not None:
-                samples = start[:, None] + tf.range(length, dtype=tf.int64)[None, :]
-                out["waveform"] = tf.gather(wf, samples, axis=3, batch_dims=1)
-            out["t_trig"], out["window_start"] = trig, start
-            _cut_true_signal(out)
-            return out, label
-
-        return cut
+        return reader, static
 
     @staticmethod
     def _drops_events(plans):
@@ -745,100 +596,9 @@ class TriggerDataset:
         return CameraGeometry(name="DigiCam pixels", pix_id=np.arange(len(x)), pix_x=x * u.m, pix_y=y * u.m, pix_area=np.ones(len(x)) * u.m ** 2,
                               pix_type="hexagonal")
 
-    def _rotate_gammas(self, ds):
-        """Give each gamma of the batch a random one of the ``gamma_rotations``: the same pixel permutation of its waveform, pedestal and maps.
-
-        Each array is turned with the table of its own size on the pixel axis: 432 patches, or the 1296 pixels of a raw r0 (its pedestal too; the true image and
-        the true signal stay per patch). On a REAL noise (:class:`~triggerkit.data.real_noise.RealNoise`) every row is turned, NSB and other showers too: the
-        merged gammas carry the real noise, and turning only them would put the features of the real camera (dead pixels, stars, the pedestal pattern) at turned
-        places in the gammas and at their own places in the NSB, a difference between the classes a model can learn."""
-        n_rotations = int(self._rotation_index.shape[0])
-        # one more row, the identity, for the rows that are not turned: the row 0 of the tables is the FIRST rotation asked for, not 0 degrees
-        # (gamma_rotations=(120, 240) turned the NSB by 120 degrees)
-        patches = tf.constant(np.vstack([self._rotation_index, np.arange(sst1m.N_PATCHES)[None, :]]))            # (R + 1, 432)
-        pixels = tf.constant(np.vstack([self._pixel_rotation_index, np.arange(sst1m.N_PIXELS)[None, :]]))        # (R + 1, 1296)
-        every_row = self._real_noise() is not None
-        generator = tf.random.Generator.from_seed(int(self.seed) + 4711)             # seeded: two runs with the same seed give the same rotations (a bare tf.random.uniform did not)
-
-        def turn(x, choice, axis):
-            size = x.shape[axis]
-            if size is not None:                                                                  # known when the graph is built
-                if size not in (sst1m.N_PATCHES, sst1m.N_PIXELS):
-                    raise ValueError(f"gamma_rotations: an array of {size} pixels on axis {axis} ({x.shape}), the rotations are known for {sst1m.N_PATCHES} "
-                                     f"patches and {sst1m.N_PIXELS} pixels")
-                perm = tf.gather(pixels if size == sst1m.N_PIXELS else patches, choice)      # (B, P): out[p] = in[perm[p]], the fold plumbing's convention
-            else:
-                size = tf.shape(x)[axis]
-                tf.debugging.Assert(tf.logical_or(tf.equal(size, sst1m.N_PATCHES), tf.equal(size, sst1m.N_PIXELS)),
-                                    ["gamma_rotations: the pixel axis is neither 432 patches nor 1296 pixels:", tf.shape(x)])
-                perm = tf.cond(tf.equal(size, sst1m.N_PIXELS), lambda: tf.gather(pixels, choice), lambda: tf.gather(patches, choice))
-            return tf.gather(x, perm, axis=axis, batch_dims=1)
-
-        def rotate(features, label):
-            draw = generator.uniform(tf.shape(features["particle"]), 0, n_rotations, dtype=tf.int32)
-            choice = draw if every_row else tf.where(tf.equal(features["particle"], PARTICLES["gamma"]), draw, n_rotations)
-            out = dict(features)
-            out["waveform"] = turn(features["waveform"], choice, 2)                              # (B, 1, P, T)
-            for key in ("pedestal", "true_image", "peak_time", "true_signal"):
-                if key in features:
-                    out[key] = turn(features[key], choice, 1)                                     # (B, P), (B, P, T) for the true signal
-            return out, label
-
-        return ds.map(rotate, num_parallel_calls=1)            # sequential: the generator is stateful, parallel calls would draw in a nondeterministic order
-
-    def _binary_label(self, ds):
-        """gamma (and the ``positive_types``) = 1 against everything else = 0, and ``features["particle_weight"]`` (the negative weight of the extra types)."""
-        table = tf.constant([self.negative_weights.get(name, 1.0) for name in PARTICLES], dtype=tf.float32)
-        positive_table = tf.constant([name == "gamma" or name in self.positive_types for name in PARTICLES])
-
-        def to_binary(features, label):
-            positive = tf.gather(positive_table, features["particle"])
-            weight = tf.where(positive, 1.0, tf.gather(table, features["particle"]))      # a gamma (or a positive type) is never down-weighted
-            return {**features, "particle_weight": weight}, tf.cast(positive, label.dtype)
-
-        return ds.map(to_binary, num_parallel_calls=tf.data.AUTOTUNE)
-
-    @staticmethod
-    def _particle_codes(ds):
-        """Add ``features["particle"]``, the event type code (``PARTICLES``): the label of the gamma / NSB stream (1 / 0)."""
-        def add_particle(features, label):
-            return {**features, "particle": tf.cast(tf.reshape(label, (-1,)), tf.int32)}, label
-
-        return ds.map(add_particle, num_parallel_calls=tf.data.AUTOTUNE)
-
     def board_n_pe(self, true_image):
-        """``(B, 3)`` true p.e. on each board's own patches, from a ``(B, 432)`` true image."""
-        own = tf.constant(sst1m.board_own_mask().T.astype(np.float32))        # (432, 3)
-        return tf.matmul(tf.cast(true_image, tf.float32), own)
-
-    def _board_labels(self, ds):
-        """Replace the event label by the per-board one, ``(B, 3)`` (see the module docstring)."""
-        def to_board_labels(features, label):
-            n_pe = self.board_n_pe(features["true_image"])
-            positive = tf.logical_and(tf.equal(label, 1)[:, None], n_pe >= self.board_n_pe_min)
-            return features, tf.cast(positive, label.dtype)
-
-        return ds.map(to_board_labels, num_parallel_calls=tf.data.AUTOTUNE)
-
-    def _npe_channels(self, ds):
-        """Add ``features["npe_channels"]`` (see the module docstring): the n_pe of what the model sees (a board, or the event).
-
-        The label of the channels is the EVENT's (1 = gamma), also with ``split="board"``: there the weighting replaces the ``board_n_pe_min``
-        cut, which still sets the (B, 3) labels but is not read by a weighted loss.
-        """
-        def add_channels(features, label):
-            if self.split == "board":
-                n_pe = self.board_n_pe(features["true_image"])
-                channels = self.npe_weighting.channels(tf.tile(tf.reshape(label, (-1, 1)), (1, n_pe.shape[1])), n_pe)
-            else:
-                channels = self.npe_weighting.channels(label, features["n_pe"])
-            if "particle_weight" in features:                 # protons / muons as negatives count as much as they are told to
-                weight = features["particle_weight"]
-                weight = weight[:, None] if self.split == "board" else weight
-                channels = tf.concat([channels[..., :2], (channels[..., 2] * weight)[..., None], channels[..., 3:]], axis=-1)
-            return {**features, "npe_channels": channels}, label
-
-        return ds.map(add_channels, num_parallel_calls=tf.data.AUTOTUNE)
+        """``(B, 3)`` true p.e. on each board's own patches, from a ``(B, 432)`` true image (numpy)."""
+        return np.asarray(true_image, dtype=np.float32) @ sst1m.board_own_mask().T.astype(np.float32)
 
     # ------------------------------------------------------------------ #
     def gate_mask(self, wf, ped):
@@ -849,64 +609,12 @@ class TriggerDataset:
             if rows.size == 0:
                 break
             with CHAIN_LOCK:                                # the train and the validation streams share the gate: the call and the decision on its score are one step
-                out = gate.model(gate.pack_model_inputs(tf.convert_to_tensor(wf[rows]),
-                                                        tf.convert_to_tensor(ped[rows])), training=False)
+                out = gate.model(gate.pack_model_inputs(wf[rows], ped[rows]), training=False)       # numpy in: no tensor of one backend
                 fired = chain_fired(gate.model, out)        # the gate's threshold comparison of its score, not a soft output against 0.5
             keep[rows[~fired]] = False
         return keep
 
-    def _gate(self, ds):
-        """Keep the events the gates fire on, then re-batch to full ``batch_size`` batches."""
-        n_pix = self.gated_by[0].num_pixels
-        n_t = self.gated_by[0].num_samples
-
-        def mask(wf, ped):
-            return self.gate_mask(wf.numpy().reshape(-1, n_pix, n_t).astype(np.uint16),
-                                  ped.numpy().reshape(-1, n_pix).astype(np.int32))
-
-        def gate(features, label):
-            keep = tf.py_function(mask, [features["waveform"], features["pedestal"]], tf.bool)
-            keep.set_shape([None])
-            features = {key: tf.boolean_mask(value, keep) for key, value in features.items()}
-            return features, tf.boolean_mask(label, keep)
-
-        # drop_remainder: the number of survivors changes every epoch (NSB rolls, shuffle),
-        # so the last batch can hold a single event, which XLA cannot compile
-        return (ds.map(gate).unbatch().batch(self.batch_size, drop_remainder=True)
-                .prefetch(tf.data.AUTOTUNE))
-
     # ------------------------------------------------------------------ #
-    def watch_datasets(self):
-        """``{name: tf.data}`` of the watched sources: ``(features, label)`` batches, ``features["particle"]`` = the type code.
-
-        Read like the validation gammas (the validation n_pe window and telescope, no shuffling, no NSB, no roll); the label is the
-        reader's (1) and means nothing here, use ``particle``. Not gated, not weighted: they are not learned from. A type the training
-        also reads (``"gamma"``, or a type of ``train_on``) is watched on its VALIDATION files only, never on the files the model learns from.
-        On a :class:`~triggerkit.data.real_noise.RealNoise` the watched showers are merged onto it like the trained ones (their files need the same conversion); its files and the window are checked like those of ``train_val_datasets`` (a file without the signal or a window that does not fit the real samples is refused here).
-        """
-        out = {}
-        real_noise = self._real_noise()
-        if real_noise is not None and self.watch:
-            self._check_real_noise(real_noise)                  # as train_val_datasets: a window that does not fit the real samples is refused now, not inside the reader
-        for item in self.watch:
-            files = self._watch_files(item.particle)
-            if real_noise is not None:
-                self._check_files(files, true_signal="true_signal_r0" if real_noise.signal == "true-signal" else None, raw=real_noise.signal == "r0", level=self.waveform_level)
-            config = self._config(training=False)
-            config.max_gamma_samples_total = self.watch_max
-            ds = SimTelTFDataset(gamma_files=files, nsb_files=[], opener_cls=self.opener_cls, config=config).dataset()
-            code = PARTICLES[item.particle]
-
-            def to_particle(features, label, code=code):
-                return {**features, "particle": tf.fill(tf.shape(tf.reshape(label, (-1,))), code)}, label
-
-            ds = ds.map(to_particle, num_parallel_calls=tf.data.AUTOTUNE)
-            plans = self._watch_plans.get(item.label)
-            if plans is not None:
-                ds = self._align_watch(ds, plans[item.particle])
-            out[item.label] = ds
-        return out
-
     def _watch_files(self, particle):
         """The files a watched type is read from: all of them, or its validation files when the training reads that type too."""
         if particle == "gamma":
@@ -920,45 +628,37 @@ class TriggerDataset:
                              "measure the model on the events it learns from")
         return list(files)
 
-    def _align_watch(self, ds, plan):
-        """A watched source brought to its window: cut / aligned like the training sources, the batches keep the events that pass."""
-        if plan.mode != "on_the_fly":                               # every event passes: the same cut in tensor operations
-            return ds.map(self._tf_cutter({}, single=plan))
-
-        def apply(wf, ped):
-            res = plan.apply(wf.numpy()[:, 0], ped.numpy())
-            ok = res["passed"]
-            return (np.flatnonzero(ok).astype(np.int64), res["wf"][:, None], res["ped"], res["t_trig"][ok], res["start"][ok])
-
-        def align(features, label):
-            keep, wf, ped, trig, start = tf.py_function(apply, [features["waveform"], features["pedestal"]],
-                                                       [tf.int64, features["waveform"].dtype, features["pedestal"].dtype, tf.int64, tf.int64])
-            keep.set_shape([None]); trig.set_shape([None]); start.set_shape([None])
-            wf.set_shape([None, 1, None, None]); ped.set_shape([None, None])
-            out = {key: tf.gather(value, keep) for key, value in features.items()}
-            out["waveform"], out["pedestal"], out["t_trig"], out["window_start"] = wf, ped, trig, start
-            _cut_true_signal(out)
-            return out, tf.gather(label, keep)
-
-        return ds.map(align)
-
     def n_simulated(self, particle):
         """Showers simulated for a type of the Simulation (the denominator of "triggered / simulated")."""
         return self.simulation.simulated(particle)
 
     # ------------------------------------------------------------------ #
-    def train_val_datasets(self):
-        """Return ``(train_ds, val_ds)`` raw ``tf.data`` pipelines, and print what they hold (:meth:`summary`).
+    def _dataset(self, gamma_files, *, training, extra_files=None):
+        """The ``(features, label)`` batches of a gamma-file subset, read as the training or as the validation (the name scripts written for the former
+        tf.data pipeline call): a loader of :mod:`triggerkit.data.keras_dataset`."""
+        from triggerkit.data.keras_dataset import split_batches
 
-        ``val_ds`` is ``None`` when the split yields no validation files.
+        return split_batches(self, gamma_files, training=training, extra_files=extra_files)[0]
+
+    def train_val_datasets(self, pack=None, **kwargs):
+        """``(train, val)``: the batches of the training and of the validation, and print what they hold (:meth:`summary`). ``val`` is ``None`` when the split
+        yields no validation files.
+
+        Each is a loader of :mod:`triggerkit.data.keras_dataset` (a ``keras.utils.PyDataset``): Keras takes it in ``fit`` under any backend, it is iterated
+        like a dataset (``for features, label in train``), and it has ``map(function)`` and ``take(n)``. A batch is ``(features dict, label)`` of numpy arrays;
+        ``pack(features, label, rng) -> (inputs, targets)``, if given, is applied last to every batch (``train.map(function)`` does the same afterwards,
+        with a ``function(features, label)``). ``kwargs`` go to ``PyDataset`` (``workers``...).
         """
-        self._splits = {}
-        train_files, val_files = self.split_files()
-        extra = self.split_extra_files()
-        train_ds = self._dataset(train_files, training=True, extra_files={p: tr for p, (tr, _) in extra.items()})
-        val_ds = self._dataset(val_files, training=False, extra_files={p: va for p, (_, va) in extra.items()}) if val_files else None
-        print(self.summary(), flush=True)
-        return train_ds, val_ds
+        from triggerkit.data.keras_dataset import train_val_batches
+
+        return train_val_batches(self, pack=pack, **kwargs)
+
+    def watch_datasets(self, pack=None, **kwargs):
+        """``{name: batches}`` of the watched sources (``watch=``): loaders like those of :meth:`train_val_datasets`, ``features["particle"]`` = the type code
+        (:func:`triggerkit.data.keras_dataset.watch_batches`)."""
+        from triggerkit.data.keras_dataset import watch_batches
+
+        return watch_batches(self, pack=pack, **kwargs)
 
     def summary(self):
         """What the training and the validation hold, as a table: for each type, the files, the events and, with ``npe_weighting``, the events in its zone (``n_cut`` .. ``n_max``;
@@ -978,8 +678,8 @@ class TriggerDataset:
             if info["in_ram"] and "events" not in info:
                 events, zone = {}, {}
                 for features, _ in info["ds"]:
-                    particle = features["particle"].numpy().reshape(-1)
-                    in_zone = (features["npe_channels"].numpy()[..., 3].reshape(len(particle), -1).max(axis=1) > 0.5) if zone_on else np.zeros(len(particle), bool)
+                    particle = np.asarray(features["particle"]).reshape(-1)
+                    in_zone = (np.asarray(features["npe_channels"])[..., 3].reshape(len(particle), -1).max(axis=1) > 0.5) if zone_on else np.zeros(len(particle), bool)
                     for code in np.unique(particle):
                         name = names[int(code)]
                         events[name] = events.get(name, 0) + int((particle == code).sum())

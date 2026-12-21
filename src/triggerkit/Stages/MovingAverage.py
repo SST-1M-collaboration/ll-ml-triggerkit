@@ -1,11 +1,12 @@
 import numpy as np
-import tensorflow as tf
+import keras
+from keras import ops
 from ctapipe.instrument import CameraGeometry
 import astropy.units as u
 
 
-@tf.keras.utils.register_keras_serializable(package="Trigger")
-class TemporalMovingAverage(tf.keras.layers.Layer):
+@keras.utils.register_keras_serializable(package="Trigger")
+class TemporalMovingAverage(keras.layers.Layer):
     """
     Temporal moving-average over the waveform axis.
 
@@ -41,41 +42,36 @@ class TemporalMovingAverage(tf.keras.layers.Layer):
         if len(input_shape) not in (3, 4):
             raise ValueError("TemporalMovingAverage expects rank 3 or 4 inputs")
 
-        dtype = tf.as_dtype(self.compute_dtype or tf.keras.backend.floatx())
+        self._dtype_name = keras.backend.standardize_dtype(self.compute_dtype or keras.backend.floatx())
         # Channels are folded into the batch in call(), so one shared
         # [time, 1, 1] kernel averages every channel independently.
-        kernel = np.ones((self.window_size, 1, 1), dtype=dtype.as_numpy_dtype)
+        kernel = np.ones((self.window_size, 1, 1), dtype=self._dtype_name)
         kernel /= float(self.window_size)
-        self._kernel = tf.constant(kernel, dtype=dtype)
+        self._kernel = kernel                                  # numpy: turned into a tensor of the backend in call (keras.ops only)
         super().build(input_shape)
 
     def call(self, inputs):
         x = inputs
-        rank = x.shape.rank
+        rank = len(x.shape)
         if rank == 3:
-            x = x[..., tf.newaxis]  # (B, N, T, 1)
+            x = ops.expand_dims(x, -1)  # (B, N, T, 1)
         elif rank != 4:
             raise ValueError("TemporalMovingAverage expects rank 3 or 4 inputs")
 
-        x = tf.cast(x, self._kernel.dtype)
+        x = ops.cast(x, self._dtype_name)
 
-        # Collapse pixel axis into batch so we convolve only along time.
-        b, n, t, c = tf.unstack(tf.shape(x))
+        # Collapse pixel axis into batch so we convolve only along time. The sizes that are known when the model is built are used as they are; the batch is "-1".
+        n, t, c = (x.shape[i] if x.shape[i] is not None else ops.shape(x)[i] for i in (1, 2, 3))
         # (B,N,T,C) -> (B,N,C,T) -> (B*N*C, T, 1): each channel is smoothed on
         # its own (a [w, C, 1] kernel would SUM the channels into one).
-        x_flat = tf.reshape(tf.transpose(x, (0, 1, 3, 2)), (b * n * c, t, 1))
+        x_flat = ops.reshape(ops.transpose(x, (0, 1, 3, 2)), (-1, t, 1))
 
-        y_flat = tf.nn.conv1d(
-            x_flat,
-            self._kernel,
-            stride=1,
-            padding="SAME",
-        )  # (B*N, T, C)
+        y_flat = ops.conv(x_flat, ops.convert_to_tensor(self._kernel), strides=1, padding="same", data_format="channels_last")  # (B*N*C, T, 1)
 
-        y = tf.transpose(tf.reshape(y_flat, (b, n, c, t)), (0, 1, 3, 2))  # (B, N, T, C)
+        y = ops.transpose(ops.reshape(y_flat, (-1, n, c, t)), (0, 1, 3, 2))  # (B, N, T, C)
 
         if rank == 3:
-            return tf.squeeze(y, axis=-1)
+            return ops.squeeze(y, axis=-1)
         return y
 
     def get_config(self):

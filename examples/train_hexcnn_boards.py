@@ -28,7 +28,8 @@ import glob
 import sys
 
 import numpy as np
-import tensorflow as tf
+import keras
+from keras import ops
 import keras_hexagdly as hgly
 
 from triggerkit import training
@@ -65,18 +66,18 @@ def make_body(filters):
     """A fresh per-board hex 3D-CNN, ending on its own threshold (event = OR of the boards)."""
     return SequentialBody([
         ScatterToBoards(time_skip=TIME_SKIP, time_window=TIME_WINDOW),  # (3B,T,H,W,1), boards in the batch
-        tf.keras.layers.Conv3D(8, (5, 1, 1), strides=(2, 1, 1), padding="same", name="temporal_0"),
-        tf.keras.layers.ReLU(),
-        tf.keras.layers.Conv3D(8, (3, 1, 1), strides=(2, 1, 1), padding="same", name="temporal_2"),
-        tf.keras.layers.ReLU(),
+        keras.layers.Conv3D(8, (5, 1, 1), strides=(2, 1, 1), padding="same", name="temporal_0"),
+        keras.layers.ReLU(),
+        keras.layers.Conv3D(8, (3, 1, 1), strides=(2, 1, 1), padding="same", name="temporal_2"),
+        keras.layers.ReLU(),
         TimeMean(),                                                    # (3B,H,W,C)
         hgly.Conv2d(16, kernel_size=2, strides=2, use_bias=True, share_neighbors=False, name="spatial_0"),
-        tf.keras.layers.ReLU(),
+        keras.layers.ReLU(),
         hgly.Conv2d(32, kernel_size=2, strides=2, use_bias=True, share_neighbors=False, name="spatial_2"),
-        tf.keras.layers.ReLU(),
+        keras.layers.ReLU(),
         GlobalHexMean(),                                               # (3B,C)
         UnfoldBoards(3),                                               # (B,3,C)
-        tf.keras.layers.Dense(filters, name="classifier"),             # (B,3,F) one score per board
+        keras.layers.Dense(filters, name="classifier"),             # (B,3,F) one score per board
         BoardMax(name="board_max"),                                    # (B,F)   the event fires if any board does
         ("threshold", {"init_tau": 0.0, "temp": 10.0, "binary_output": True}),
     ])
@@ -96,7 +97,7 @@ def main():
     if not gamma_files or not nsb_files:
         sys.exit("no gamma or NSB files matched the given globs.")
 
-    tf.keras.utils.set_random_seed(SEED)
+    keras.utils.set_random_seed(SEED)
     print(f"Global RNG seed set to {SEED}.")
     print(f"Found {len(gamma_files)} gamma files, {len(nsb_files)} NSB files.")
 
@@ -121,8 +122,8 @@ def main():
     score_tensor = chain.model.get_layer("board_max").output    # (B, N_FILTERS), event level
 
     # --- Calibrate tau / temp on the best-filter envelope --------------------
-    calib_score = tf.keras.layers.Lambda(
-        lambda s: tf.reduce_max(s, axis=-1), name="calib_best_filter"
+    calib_score = keras.layers.Lambda(
+        lambda s: ops.max(s, axis=-1), name="calib_best_filter"
     )(score_tensor)
     init_tau, temp, scores_g, scores_n = training.calibrate_tau(
         chain, calib_score, gamma_files)
@@ -136,9 +137,9 @@ def main():
     auc_sharpness = float(temp)
     print(f"Pairwise AUC sharpness = {auc_sharpness:.4g} (from calibrated temp)")
 
-    chain.model = tf.keras.Model(inputs=_train_inputs(chain), outputs=board_scores)
+    chain.model = keras.Model(inputs=_train_inputs(chain), outputs=board_scores)
     chain.model.compile(
-        optimizer=tf.keras.optimizers.Adam(learning_rate=1e-3),
+        optimizer=keras.optimizers.Adam(learning_rate=1e-3),
         loss=training.make_pairwise_auc_loss_multi(sharpness=auc_sharpness),
         metrics=training.make_per_filter_auc_metrics(N_FILTERS),
     )
@@ -146,10 +147,10 @@ def main():
 
     # No WeightStatsLogger: it reads TDSCAN-specific layer.kernel/kernel_rings.
     train_callbacks = [
-        tf.keras.callbacks.EarlyStopping(
+        keras.callbacks.EarlyStopping(
             monitor="val_auc_best", mode="max", patience=30,
             restore_best_weights=True, verbose=1),
-        tf.keras.callbacks.ReduceLROnPlateau(
+        keras.callbacks.ReduceLROnPlateau(
             monitor="val_auc_best", mode="max", factor=0.5, patience=10,
             min_lr=1e-5, verbose=1),
         training.PerFilterAUCLogger(N_FILTERS),
@@ -194,7 +195,7 @@ def main():
     # compute_statistics locate it and read its pre-threshold input). Every
     # custom layer is register_keras_serializable, so load_model round-trips
     # with no custom_objects and no need to redefine the architecture.
-    chain.model = tf.keras.Model(inputs=_train_inputs(chain), outputs=threshold_layer.output)
+    chain.model = keras.Model(inputs=_train_inputs(chain), outputs=threshold_layer.output)
     model_path = chain.generate_output_filename(
         folder="trained_models", base_name="hexcnn_boards_trigger", suffix="model.keras")
     chain.model.save(model_path)

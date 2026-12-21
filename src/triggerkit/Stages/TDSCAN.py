@@ -1,6 +1,8 @@
 import math
+
+import keras
 import numpy as np
-import tensorflow as tf
+from keras import ops
 from keras.saving import register_keras_serializable
 from ctapipe.instrument import CameraGeometry
 import astropy.units as u
@@ -8,6 +10,7 @@ import hashlib
 
 from triggerkit.camera import sst1m
 from triggerkit.Helper.Quantize import (
+    _require_64_bits,
     fixed_point_clip_int,
     fixed_point_from_int,
     fixed_point_quantize,
@@ -19,8 +22,24 @@ from triggerkit.Helper.Quantize import (
     ste_fixed_point,
 )
 
+
+def _to_numpy(tensor):
+    """A tensor of the backend as a numpy array (the layer is written with keras.ops: no ``.numpy()`` of one backend)."""
+    return np.asarray(ops.convert_to_numpy(tensor))
+
+
+def _is_integer(tensor):
+    return keras.backend.standardize_dtype(tensor.dtype).startswith(("int", "uint"))
+
+
+def _jax_x64():
+    import jax
+
+    return bool(jax.config.jax_enable_x64)
+
+
 @register_keras_serializable(package="Trigger")
-class PerFilterMeanRegularizer(tf.keras.regularizers.Regularizer):
+class PerFilterMeanRegularizer(keras.regularizers.Regularizer):
     """Per-filter mean+std penalty over a TDSCAN weight tensor.
 
         lam      * sum_f (mean_f - target)**2          # center each filter's mean
@@ -55,20 +74,21 @@ class PerFilterMeanRegularizer(tf.keras.regularizers.Regularizer):
         self.target_std = float(target_std)
 
     def __call__(self, weights):
+        weights = ops.convert_to_tensor(weights)          # a variable or an array: a tensor of the backend
         rank = len(weights.shape)
-        reduce_axes = list(range(rank - 1))  # everything but the filter axis
-        penalty = tf.constant(0.0, dtype=weights.dtype)
+        reduce_axes = tuple(range(rank - 1))  # everything but the filter axis
+        penalty = ops.convert_to_tensor(0.0, dtype=weights.dtype)
 
-        per_filter_mean = tf.reduce_mean(weights, axis=reduce_axes)  # (F,)
+        per_filter_mean = ops.mean(weights, axis=reduce_axes)  # (F,)
         if self.lam > 0.0:
-            penalty += self.lam * tf.reduce_sum(tf.square(per_filter_mean - self.target))
+            penalty = penalty + self.lam * ops.sum(ops.square(per_filter_mean - self.target))
 
         if self.lam_std > 0.0:
             # std_f = sqrt(mean_f((w - mean_f)^2)); eps avoids a div-by-zero grad.
-            centered = weights - tf.reshape(per_filter_mean, [1] * (rank - 1) + [-1])
-            per_filter_var = tf.reduce_mean(tf.square(centered), axis=reduce_axes)  # (F,)
-            per_filter_std = tf.sqrt(per_filter_var + self._STD_EPS)
-            penalty += self.lam_std * tf.reduce_sum(tf.square(per_filter_std - self.target_std))
+            centered = weights - ops.reshape(per_filter_mean, [1] * (rank - 1) + [-1])
+            per_filter_var = ops.mean(ops.square(centered), axis=reduce_axes)  # (F,)
+            per_filter_std = ops.sqrt(per_filter_var + self._STD_EPS)
+            penalty = penalty + self.lam_std * ops.sum(ops.square(per_filter_std - self.target_std))
 
         return penalty
 
@@ -82,7 +102,7 @@ class PerFilterMeanRegularizer(tf.keras.regularizers.Regularizer):
 
 
 @register_keras_serializable(package="Trigger")
-class TDSCAN(tf.keras.layers.Layer):
+class TDSCAN(keras.layers.Layer):
     """
     Spatio-temporal conv on fixed hex neighborhood + temporal window.
     Input:  (B, N, T) or (B, N, T, Cin)
@@ -172,7 +192,7 @@ class TDSCAN(tf.keras.layers.Layer):
         eps_t,
         eps_xy,
         filters,
-        initializer=tf.keras.initializers.RandomNormal(mean=1.0, stddev=0.5),
+        initializer=keras.initializers.RandomNormal(mean=1.0, stddev=0.5),
         share_neighbors=True,
         input_geometry: CameraGeometry = None,
         quantize_step=None,
@@ -242,9 +262,10 @@ class TDSCAN(tf.keras.layers.Layer):
         self.list_kernel_mask = self.generate_list_kernel_eps_xy()
 
         # store neighbors in python form for serialization
-        self._neighbors_list = neighbors if isinstance(neighbors, list) else tf.convert_to_tensor(neighbors).numpy().tolist()
+        self._neighbors_list = neighbors if isinstance(neighbors, list) else _to_numpy(neighbors).tolist()
 
-        neigh = tf.convert_to_tensor(self._neighbors_list, dtype=tf.int32)  # (N, K)
+        # numpy tables (the neighbours, the ring of each slot): constants of the layer, turned into tensors of the backend where the forward pass needs them
+        neigh = np.asarray(self._neighbors_list, dtype=np.int32)  # (N, K)
         self.neigh_idx = neigh
         self.N = int(neigh.shape[0])  # number of pixels
         self.K = int(neigh.shape[1])  # number of spatial neighbors
@@ -261,7 +282,7 @@ class TDSCAN(tf.keras.layers.Layer):
         self.num_rings = max(self.list_kernel_mask) + 1
 
         # constant mask tensor reused in the forward pass
-        self._mask_tensor = tf.constant(self.list_kernel_mask, dtype=tf.int32)
+        self._mask_tensor = np.asarray(self.list_kernel_mask, dtype=np.int32)
         # the slots of the kernel that belong to each ring (ring 0: the centre alone), for neighbor_reduce="max" and "or"
         self._ring_slots = [[k for k, ring in enumerate(self.list_kernel_mask) if ring == r] for r in range(self.num_rings)]
         self.quantize_step = self._resolve_quantize_step()
@@ -418,13 +439,13 @@ class TDSCAN(tf.keras.layers.Layer):
         values,
         src_qspec,
         dst_qspec,
-        dtype=tf.int64,
+        dtype="int64",
         overflow_mode="AP_WRAP",
         quantization_mode="AP_TRN",
         rescale_shift=0,
     ):
         if dst_qspec is None:
-            return tf.cast(values, dtype)
+            return ops.cast(values, dtype)
         if src_qspec == dst_qspec:
             return fixed_point_clip_int(
                 values,
@@ -602,7 +623,7 @@ class TDSCAN(tf.keras.layers.Layer):
         w = self.kernel_rings if self.share_neighbors else self.kernel
         if w is None:
             return []
-        return self._quantize_weights_like_inference(w).numpy().reshape(-1).tolist()
+        return _to_numpy(self._quantize_weights_like_inference(w)).reshape(-1).tolist()
 
     # print the kernel weights in a readable hex layout; handy for debugging
     def print_hexagonal_kernel(self, t_idx=None, in_ch=0, out_ch=0, precision=3, quantized=False):
@@ -691,8 +712,8 @@ class TDSCAN(tf.keras.layers.Layer):
             if ring_weights is None:
                 raise ValueError("Must provide ring_weights when share_weights=True.")
             target_shape = self.kernel_rings.shape
-            ring_weights = tf.reshape(
-                tf.convert_to_tensor(ring_weights, dtype=self.kernel_rings.dtype),
+            ring_weights = ops.reshape(
+                ops.convert_to_tensor(ring_weights, dtype=self.kernel_rings.dtype),
                 target_shape,
             )
             self.kernel_rings.assign(ring_weights)
@@ -702,8 +723,8 @@ class TDSCAN(tf.keras.layers.Layer):
             # Reshape to the kernel's (L, K, Cin, Cout) shape, mirroring the shared
             # branch above, so a flat/loosely-shaped weight list is accepted too.
             target_shape = self.kernel.shape
-            kernel_weights = tf.reshape(
-                tf.convert_to_tensor(kernel_weights, dtype=self.kernel.dtype),
+            kernel_weights = ops.reshape(
+                ops.convert_to_tensor(kernel_weights, dtype=self.kernel.dtype),
                 target_shape,
             )
             self.kernel.assign(kernel_weights)
@@ -775,14 +796,14 @@ class TDSCAN(tf.keras.layers.Layer):
             return self.kernel
 
         # Gather ring kernels along the ring axis using the mask (K indices)
-        W = tf.gather(self.kernel_rings, self._mask_tensor, axis=1)  # (L, K, 1, Cin, Cout)
-        return tf.squeeze(W, axis=2)  # (L, K, Cin, Cout)
+        W = ops.take(self.kernel_rings, ops.convert_to_tensor(self._mask_tensor), axis=1)  # (L, K, 1, Cin, Cout)
+        return ops.squeeze(W, axis=2)  # (L, K, Cin, Cout)
 
     def _forward_kernel(self):
         """The kernel the forward pass multiplies by: (L, K, Cin, Cout), one weight per patch of the kernel, for "sum";
         (L, R, Cin, Cout), one weight per ring, for "max" and "or" (it multiplies the max or the OR of each ring, see _reduce_neighbors)."""
         if self.neighbor_reduce != "sum":
-            return tf.squeeze(self.kernel_rings, axis=2)
+            return ops.squeeze(ops.convert_to_tensor(self.kernel_rings), axis=2)
         return self._full_kernel()
 
     def _reduce_neighbors(self, x_tn):
@@ -793,16 +814,18 @@ class TDSCAN(tf.keras.layers.Layer):
         if self.neighbor_reduce == "sum":
             return x_tn
         axis = len(x_tn.shape) - 2
-        rings = [tf.gather(x_tn, slots, axis=axis) for slots in self._ring_slots]
+        rings = [ops.take(x_tn, ops.convert_to_tensor(np.asarray(slots, dtype=np.int32)), axis=axis) for slots in self._ring_slots]
         if self.neighbor_reduce == "max":
-            return tf.stack([tf.reduce_max(ring, axis=axis) for ring in rings], axis=axis)
-        if x_tn.dtype.is_integer:
+            return ops.stack([ops.max(ring, axis=axis) for ring in rings], axis=axis)
+        if _is_integer(x_tn):
             msb = self._msb_or_msb(integer_path=True)
-            return tf.stack([self._bitwise_reduce_along(ring, axis, msb) for ring in rings], axis=axis)
+            return ops.stack([self._bitwise_reduce_along(ring, axis, msb) for ring in rings], axis=axis)
         msb = self._msb_or_msb(integer_path=False)
-        maxed = tf.stack([tf.reduce_max(ring, axis=axis) for ring in rings], axis=axis)
-        ored = tf.stack([self._bitwise_reduce_along(tf.cast(tf.round(ring), tf.int64), axis, msb) for ring in rings], axis=axis)
-        return maxed + tf.stop_gradient(tf.cast(ored, x_tn.dtype) - maxed)
+        maxed = ops.stack([ops.max(ring, axis=axis) for ring in rings], axis=axis)
+        # the codes as integers; int64, or int32 under JAX in its default 32 bits (the codes are a few bits wide)
+        codes = "int32" if keras.backend.backend() == "jax" and not _jax_x64() else "int64"
+        ored = ops.stack([self._bitwise_reduce_along(ops.cast(ops.round(ring), codes), axis, msb) for ring in rings], axis=axis)
+        return maxed + ops.stop_gradient(ops.cast(ored, x_tn.dtype) - maxed)
 
     def _msb_or_msb(self, integer_path):
         """The MSB of the codes for "msb_or" (None for "or"): the top bit of the input register (integer path), or of an integer code with
@@ -820,16 +843,16 @@ class TDSCAN(tf.keras.layers.Layer):
     def _bitwise_reduce_along(values, axis, msb=None):
         """Bitwise OR of an integer tensor along ``axis`` (a ring has a few slots: an unrolled chain of ORs). With ``msb`` (MSB-select OR):
         the OR of the slots whose ``msb`` bit is that of the OR of all the slots (the ones with the MSB set if any, else all)."""
-        parts = tf.unstack(values, axis=axis)
+        parts = ops.unstack(values, axis=axis)
         if msb is not None:
-            msb = tf.constant(msb, values.dtype)
-            top = parts[0] & msb
+            msb = ops.convert_to_tensor(msb, dtype=values.dtype)
+            top = ops.bitwise_and(parts[0], msb)
             for part in parts[1:]:
-                top = tf.bitwise.bitwise_or(top, part & msb)
-            parts = [tf.where(tf.equal(part & msb, top), part, tf.zeros_like(part)) for part in parts]
+                top = ops.bitwise_or(top, ops.bitwise_and(part, msb))
+            parts = [ops.where(ops.equal(ops.bitwise_and(part, msb), top), part, ops.zeros_like(part)) for part in parts]
         out = parts[0]
         for part in parts[1:]:
-            out = tf.bitwise.bitwise_or(out, part)
+            out = ops.bitwise_or(out, part)
         return out
 
     @staticmethod
@@ -864,8 +887,8 @@ class TDSCAN(tf.keras.layers.Layer):
                 quantization_mode=self.fixed_point_quantization_mode,
             )
             if self.neighbor_reduce != "sum":
-                return tf.squeeze(kernel_rings_q, axis=2)
-            return tf.squeeze(tf.gather(kernel_rings_q, self._mask_tensor, axis=1), axis=2)
+                return ops.squeeze(kernel_rings_q, axis=2)
+            return ops.squeeze(ops.take(kernel_rings_q, ops.convert_to_tensor(self._mask_tensor), axis=1), axis=2)
         return ste_fixed_point(
             self.kernel,
             qspec=weight_qspec,
@@ -877,48 +900,49 @@ class TDSCAN(tf.keras.layers.Layer):
     def _resolve_training_flag(training):
         if training is None:
             return False
-        if tf.is_tensor(training):
-            static_training = tf.get_static_value(tf.cast(training, tf.bool))
-            if static_training is not None:
-                return bool(static_training)
-            return tf.cast(training, tf.bool)
+        if isinstance(training, (bool, int, np.bool_)):
+            return bool(training)
+        if keras.backend.backend() == "tensorflow":
+            # a symbolic flag of a TensorFlow graph (an old way to call a layer): its value if it is known, else the tensor (see call)
+            import tensorflow as tf
+
+            if tf.is_tensor(training):
+                static_training = tf.get_static_value(tf.cast(training, tf.bool))
+                if static_training is not None:
+                    return bool(static_training)
+                return tf.cast(training, tf.bool)
         return bool(training)
 
+    def _windows(self, x_perm, pad_value):
+        """``x_perm`` (B, T, N, C) -> (B, T, L, N, K, C): for each sample and each patch, the L time taps of the K patches of its kernel; ``pad_value`` where a tap
+        is outside the trace or a neighbour is missing. Then :meth:`_reduce_neighbors` (the rings for "max" / "or")."""
+        n_t = x_perm.shape[1]
+        if n_t is not None:
+            # the number of samples is known: the index tables are constants
+            tidx = np.arange(n_t, dtype=np.int32)[:, None] + np.arange(-self.eps_t, self.eps_t + 1, dtype=np.int32)[None, :]      # (T, L)
+            valid_t = ops.convert_to_tensor(((tidx >= 0) & (tidx < n_t))[None, :, :, None, None])                                # (1, T, L, 1, 1)
+            tidx_clip = ops.convert_to_tensor(np.clip(tidx, 0, n_t - 1))
+        else:
+            n_t = ops.shape(x_perm)[1]
+            tidx = ops.arange(n_t, dtype="int32")[:, None] + ops.arange(-self.eps_t, self.eps_t + 1, dtype="int32")[None, :]
+            valid_t = ops.logical_and(tidx >= 0, tidx < n_t)[None, :, :, None, None]
+            tidx_clip = ops.clip(tidx, 0, n_t - 1)
+        x_t = ops.take(x_perm, tidx_clip, axis=1)                    # (B, T, L, N, C)
+        x_t = ops.where(valid_t, x_t, pad_value)
+
+        idx = self.neigh_idx                                         # (N, K), numpy
+        x_tn = ops.take(x_t, ops.convert_to_tensor(np.where(idx < 0, 0, idx).astype(np.int32)), axis=3)      # (B, T, L, N, K, C)
+        valid_n = ops.convert_to_tensor((idx >= 0)[None, None, None, :, :, None])                            # (1, 1, 1, N, K, 1)
+        return self._reduce_neighbors(ops.where(valid_n, x_tn, pad_value))
+
     def _call_float_with_kernel(self, x, kernel):
-        T = tf.shape(x)[2]
+        # (B,N,T,C) -> (B,T,N,C), then the temporal window and the spatial neighbourhood, padded: (B,T,L,N,K,C)
+        x_perm = ops.transpose(x, (0, 2, 1, 3))
+        x_tn = self._windows(x_perm, ops.cast(self.pad_value, x_perm.dtype))
 
-        # (B,N,T,C) -> (B,T,N,C)
-        x_perm = tf.transpose(x, [0, 2, 1, 3])
-
-        # -------- Temporal window --------
-        dt = tf.range(-self.eps_t, self.eps_t + 1)          # (L,)
-        t0 = tf.range(T)[:, tf.newaxis]                     # (T,1)
-        tidx = t0 + dt[tf.newaxis, :]                       # (T,L)
-
-        valid_t = tf.logical_and(tidx >= 0, tidx < T)        # (T,L)
-        tidx_clip = tf.clip_by_value(tidx, 0, T - 1)         # (T,L)
-
-        # gather time: (B,T,N,C) -> (B,T,L,N,C)
-        x_t = tf.gather(x_perm, tidx_clip, axis=1)
-
-        # Pad temporal borders.
-        mask_t = valid_t[tf.newaxis, :, :, tf.newaxis, tf.newaxis]  # (1,T,L,1,1)
-        pad_value = tf.cast(self.pad_value, x_t.dtype)
-        x_t = tf.where(mask_t, x_t, pad_value)
-
-        # -------- Spatial neighborhood --------
-        idx = self.neigh_idx                                 # (N,K)
-        idx_safe = tf.where(idx < 0, 0, idx)
-        valid_n = idx >= 0                                   # (N,K)
-
-        # gather neighbors: (B,T,L,N,C) -> (B,T,L,N,K,C)
-        x_tn = tf.gather(x_t, idx_safe, axis=3)
-        mask_n = valid_n[tf.newaxis, tf.newaxis, tf.newaxis, :, :, tf.newaxis]  # (1,1,1,N,K,1)
-        x_tn = self._reduce_neighbors(tf.where(mask_n, x_tn, pad_value))
-
-        out = tf.einsum("btlnkc,lkco->btno", x_tn, kernel)
+        out = ops.einsum("btlnkc,lkco->btno", x_tn, kernel)
         # (B,T,N,O) -> (B,N,T,O)
-        return tf.transpose(out, [0, 2, 1, 3])
+        return ops.transpose(out, (0, 2, 1, 3))
 
     def _fake_quant_accumulator(self, values, src_qspec, dst_qspec, rescale_shift):
         """STE fake-quantization of a real-valued accumulator through the integer
@@ -935,21 +959,22 @@ class TDSCAN(tf.keras.layers.Layer):
             return values
         src_spec = parse_qspec(src_qspec)
         dst_spec = parse_qspec(dst_qspec)
-        src_scale = tf.cast(2 ** int(src_spec["frac_bits"]), tf.float64)
-        dst_scale = tf.cast(2 ** int(dst_spec["frac_bits"]), tf.float64)
+        _require_64_bits()
+        src_scale = ops.cast(2 ** int(src_spec["frac_bits"]), "float64")
+        dst_scale = ops.cast(2 ** int(dst_spec["frac_bits"]), "float64")
 
-        src_int = tf.cast(tf.round(tf.cast(values, tf.float64) * src_scale), tf.int64)
+        src_int = ops.cast(ops.round(ops.cast(values, "float64") * src_scale), "int64")
         dst_int = self._requantize_int(
             src_int,
             src_qspec=src_spec["canonical_qspec"],
             dst_qspec=dst_spec["canonical_qspec"],
-            dtype=tf.int64,
+            dtype="int64",
             overflow_mode=self.overflow_mode,
             quantization_mode=self.fixed_point_quantization_mode,
             rescale_shift=rescale_shift,
         )
-        q = tf.cast(tf.cast(dst_int, tf.float64) / dst_scale, values.dtype)
-        return values + tf.stop_gradient(q - values)
+        q = ops.cast(ops.cast(dst_int, "float64") / dst_scale, values.dtype)
+        return values + ops.stop_gradient(q - values)
 
     def _call_fake_quant_with_kernel(self, x, kernel):
         """Float STE twin of ``call_quantized`` used for accumulator-aware training.
@@ -982,35 +1007,17 @@ class TDSCAN(tf.keras.layers.Layer):
             quantization_mode=self.fixed_point_quantization_mode,
         )
         pad_value = fixed_point_quantize(
-            tf.cast(self.pad_value, x.dtype),
+            ops.cast(self.pad_value, x.dtype),
             qspec=input_qspec,
             overflow_mode=self.overflow_mode,
             quantization_mode=self.fixed_point_quantization_mode,
         )
 
-        T = tf.shape(x)[2]
-        x_perm = tf.transpose(x, [0, 2, 1, 3])  # (B,T,N,C)
-
-        # Temporal window with padded borders (same construction as call_quantized).
-        dt = tf.range(-self.eps_t, self.eps_t + 1)
-        t0 = tf.range(T)[:, tf.newaxis]
-        tidx = t0 + dt[tf.newaxis, :]
-        valid_t = tf.logical_and(tidx >= 0, tidx < T)
-        tidx_clip = tf.clip_by_value(tidx, 0, T - 1)
-        x_t = tf.gather(x_perm, tidx_clip, axis=1)  # (B,T,L,N,C)
-        mask_t = valid_t[tf.newaxis, :, :, tf.newaxis, tf.newaxis]
-        x_t = tf.where(mask_t, x_t, pad_value)
-
-        # Spatial neighborhood with padded invalid slots.
-        idx = self.neigh_idx
-        idx_safe = tf.where(idx < 0, 0, idx)
-        valid_n = idx >= 0
-        x_tn = tf.gather(x_t, idx_safe, axis=3)  # (B,T,L,N,K,C)
-        mask_n = valid_n[tf.newaxis, tf.newaxis, tf.newaxis, :, :, tf.newaxis]
-        x_tn = self._reduce_neighbors(tf.where(mask_n, x_tn, pad_value))
+        # Temporal window and spatial neighbourhood, padded (same construction as call_quantized): (B,T,L,N,K,C)
+        x_tn = self._windows(ops.transpose(x, (0, 2, 1, 3)), pad_value)
 
         # Stage 2: per-time-slice spatial conv, then fake-quant the conv accumulator.
-        spatial_acc = tf.einsum("btlnkc,lkco->btlno", x_tn, kernel)  # (B,T,L,N,O)
+        spatial_acc = ops.einsum("btlnkc,lkco->btlno", x_tn, kernel)  # (B,T,L,N,O)
         spatial_acc = self._fake_quant_accumulator(
             spatial_acc,
             convolution_source_qspec,
@@ -1019,7 +1026,7 @@ class TDSCAN(tf.keras.layers.Layer):
         )
 
         # Stage 3: temporal accumulation, then fake-quant the temporal accumulator.
-        temporal_acc = tf.reduce_sum(spatial_acc, axis=2)  # (B,T,N,O)
+        temporal_acc = ops.sum(spatial_acc, axis=2)  # (B,T,N,O)
         temporal_acc = self._fake_quant_accumulator(
             temporal_acc,
             temporal_source_qspec,
@@ -1028,7 +1035,7 @@ class TDSCAN(tf.keras.layers.Layer):
         )
 
         # (B,T,N,O) -> (B,N,T,O)
-        return tf.transpose(temporal_acc, [0, 2, 1, 3])
+        return ops.transpose(temporal_acc, (0, 2, 1, 3))
 
     def _training_forward(self, x):
         """Training-time forward pass: weight STE always, plus accumulator STE when
@@ -1040,16 +1047,19 @@ class TDSCAN(tf.keras.layers.Layer):
 
     def call(self, inputs, training=None):
         x = inputs
-        if x.shape.rank == 3:
-            x = x[..., tf.newaxis]  # (B,N,T,1)
-        
-        x = tf.cast(x, tf.float32)
+        if len(x.shape) == 3:
+            x = ops.expand_dims(x, -1)  # (B,N,T,1)
+
+        x = ops.cast(x, "float32")
 
         if not self._quantization_enabled():
             return self._call_float_with_kernel(x, self._forward_kernel())
 
         training_flag = self._resolve_training_flag(training)
-        if tf.is_tensor(training_flag):
+        if not isinstance(training_flag, bool):
+            # TensorFlow only: a symbolic training flag whose value is not known when the graph is built
+            import tensorflow as tf
+
             return tf.__internal__.smart_cond.smart_cond(
                 training_flag,
                 lambda: self._training_forward(x),
@@ -1074,7 +1084,7 @@ class TDSCAN(tf.keras.layers.Layer):
         x = x.astype(np.float32, copy=False)
 
         _, _, num_frames, cin = x.shape
-        w_full = self._forward_kernel().numpy().astype(np.float32, copy=False)  # (L,K,C,O); (L,R,C,O) for neighbor_reduce="max" / "or"
+        w_full = _to_numpy(self._forward_kernel()).astype(np.float32, copy=False)  # (L,K,C,O); (L,R,C,O) for neighbor_reduce="max" / "or"
         _, _, cin_kernel, _ = w_full.shape
         if cin != cin_kernel:
             raise ValueError(f"Input channels ({cin}) do not match kernel channels ({cin_kernel}).")
@@ -1095,7 +1105,7 @@ class TDSCAN(tf.keras.layers.Layer):
         x_t = np.where(mask_t, x_t, np.float32(self.pad_value))
 
         # Expand each pixel to its neighborhood and remove invalid slots.
-        neigh_idx = self.neigh_idx.numpy()
+        neigh_idx = np.asarray(self.neigh_idx)
         idx_safe = np.where(neigh_idx < 0, 0, neigh_idx)
         valid_n = neigh_idx >= 0
 
@@ -1115,16 +1125,17 @@ class TDSCAN(tf.keras.layers.Layer):
     # 3) sum the pixels following eps_t (if eps_t=1, sum 3 frames) - stages pixels = Q21.6 + log2(3) = Q23.6
     # 4) convert to float for thresholding - stages pixels = float (in fpga the thesholding is done in fixed point Q23.6 but here we convert to float for simplicity)
     def call_quantized(self, inputs, training=None):
-        if tf.is_tensor(training):
-            training = tf.get_static_value(tf.cast(training, tf.bool))
+        training = self._resolve_training_flag(training)
+        if not isinstance(training, bool):
+            raise NotImplementedError("call_quantized needs a training flag whose value is known (a Python bool).")
         if training:
             raise NotImplementedError("Quantized call training not implemented yet.")
         if not self._quantization_enabled():
             raise ValueError("call_quantized requires quantization to be enabled.")
-        x = tf.convert_to_tensor(inputs)   # accept numpy arrays too
-        if x.shape.rank == 3:
-            x = x[..., tf.newaxis]  # (B,N,T,1)
-        x = tf.cast(x, tf.float32)
+        x = ops.convert_to_tensor(inputs)   # accept numpy arrays too
+        if len(x.shape) == 3:
+            x = ops.expand_dims(x, -1)  # (B,N,T,1)
+        x = ops.cast(x, "float32")
 
         input_qspec = self.quantize_step["input"]
         weight_qspec = self.quantize_step["ring_weights"]
@@ -1138,70 +1149,53 @@ class TDSCAN(tf.keras.layers.Layer):
         x_int = fixed_point_to_int(
             x,
             qspec=input_qspec,
-            dtype=tf.int64,
+            dtype="int64",
             overflow_mode=self.overflow_mode,
             quantization_mode=self.fixed_point_quantization_mode,
         )  # (B,N,T,C)
         pad_int = fixed_point_to_int(
-            tf.constant(self.pad_value, dtype=tf.float32),
+            ops.convert_to_tensor(self.pad_value, dtype="float32"),
             qspec=input_qspec,
-            dtype=tf.int64,
+            dtype="int64",
             overflow_mode=self.overflow_mode,
             quantization_mode=self.fixed_point_quantization_mode,
         )
-        T = tf.shape(x_int)[2]
 
-        # Reorder so temporal gathers happen on a contiguous axis.
-        x_perm = tf.transpose(x_int, [0, 2, 1, 3])  # (B,T,N,C)
-
-        # Build the temporal window around each sample and zero out invalid borders.
-        dt = tf.range(-self.eps_t, self.eps_t + 1, dtype=tf.int32)  # (L,)
-        t0 = tf.range(T, dtype=tf.int32)[:, tf.newaxis]  # (T,1)
-        tidx = t0 + dt[tf.newaxis, :]  # (T,L)
-
-        valid_t = tf.logical_and(tidx >= 0, tidx < T)  # (T,L)
-        tidx_clip = tf.clip_by_value(tidx, 0, T - 1)  # (T,L)
-
-        x_t = tf.gather(x_perm, tidx_clip, axis=1)  # (B,T,L,N,C)
-        mask_t = valid_t[tf.newaxis, :, :, tf.newaxis, tf.newaxis]
-        x_t = tf.where(mask_t, x_t, pad_int)
-
-        # Expand to the hex neighborhood and zero invalid edge slots.
-        idx = self.neigh_idx  # (N,K)
-        idx_safe = tf.where(idx < 0, 0, idx)
-        valid_n = idx >= 0
-
-        x_tn = tf.gather(x_t, idx_safe, axis=3)  # (B,T,L,N,K,C)
-        mask_n = valid_n[tf.newaxis, tf.newaxis, tf.newaxis, :, :, tf.newaxis]
-        x_tn = self._reduce_neighbors(tf.where(mask_n, x_tn, pad_int))
+        # (B,N,T,C) -> (B,T,N,C), then the temporal window around each sample and the hex neighbourhood, padded: (B,T,L,N,K,C)
+        x_tn = self._windows(ops.transpose(x_int, (0, 2, 1, 3)), pad_int)
 
         w_full_int = fixed_point_to_int(
             self._forward_kernel(),
             qspec=weight_qspec,
-            dtype=tf.int64,
+            dtype="int64",
             overflow_mode=self.overflow_mode,
             quantization_mode=self.fixed_point_quantization_mode,
         )  # (L,K,C,O)
 
-        # Stage 2: per-time-slice spatial convolution.
-        spatial_acc = tf.einsum("btlnkc,lkco->btlno", x_tn, w_full_int)  # (B,T,L,N,O)
+        # Stage 2: per-time-slice spatial convolution, (B,T,L,N,O) = sum over k and c of x_tn[b,t,l,n,k,c] * w[l,k,c,o]. One product per slot and channel,
+        # summed, instead of an einsum: PyTorch has no integer einsum (matmul) on a GPU, and the registers must stay integers.
+        spatial_acc = None
+        for k in range(int(x_tn.shape[4])):
+            for c in range(int(x_tn.shape[5])):
+                term = x_tn[:, :, :, :, k, c, None] * w_full_int[None, None, :, None, k, c, :]      # (B,T,L,N,1) * (1,1,L,1,O)
+                spatial_acc = term if spatial_acc is None else spatial_acc + term
         spatial_acc = self._requantize_int(
             spatial_acc,
             src_qspec=self._derive_convolution_qspec(input_qspec, weight_qspec),
             dst_qspec=convolution_qspec,
-            dtype=tf.int64,
+            dtype="int64",
             overflow_mode=self.overflow_mode,
             quantization_mode=self.fixed_point_quantization_mode,
             rescale_shift=convolution_rescale_shift,
         )
 
         # Stage 3: temporal accumulation across the window.
-        temporal_acc = tf.reduce_sum(spatial_acc, axis=2)  # (B,T,N,O)
+        temporal_acc = ops.sum(spatial_acc, axis=2)  # (B,T,N,O)
         temporal_acc = self._requantize_int(
             temporal_acc,
             src_qspec=temporal_source_qspec,
             dst_qspec=temporal_qspec,
-            dtype=tf.int64,
+            dtype="int64",
             overflow_mode=self.overflow_mode,
             quantization_mode=self.fixed_point_quantization_mode,
             rescale_shift=temporal_rescale_shift,
@@ -1211,16 +1205,16 @@ class TDSCAN(tf.keras.layers.Layer):
         out = fixed_point_from_int(
             temporal_acc,
             qspec=temporal_qspec,
-            dtype=tf.float32,
+            dtype="float32",
             overflow_mode=self.overflow_mode,
         )
-        return tf.transpose(out, [0, 2, 1, 3])
+        return ops.transpose(out, (0, 2, 1, 3))
 
     def call_quantized_numpy(self, inputs):
         """
         NumPy reference implementation of ``call_quantized``.
         This keeps the spatial and temporal accumulation as separate stages so
-        the output can be compared directly against the TensorFlow path.
+        the output can be compared directly against the tensor path (``call_quantized``).
         """
         if not self._quantization_enabled():
             raise ValueError("call_quantized_numpy requires quantization to be enabled.")
@@ -1243,28 +1237,28 @@ class TDSCAN(tf.keras.layers.Layer):
 
         # Stage 1: quantize both the waveform and the kernel into integer
         # fixed-point values so every later operation happens in integer space.
-        x_int = fixed_point_to_int(
+        x_int = _to_numpy(fixed_point_to_int(
             x,
             qspec=input_qspec,
-            dtype=tf.int64,
+            dtype="int64",
             overflow_mode=self.overflow_mode,
             quantization_mode=self.fixed_point_quantization_mode,
-        ).numpy()  # (B,N,T,C)
-        pad_int = int(fixed_point_to_int(
-            tf.constant(self.pad_value, dtype=tf.float32),
+        ))  # (B,N,T,C)
+        pad_int = int(_to_numpy(fixed_point_to_int(
+            np.float32(self.pad_value),
             qspec=input_qspec,
-            dtype=tf.int64,
+            dtype="int64",
             overflow_mode=self.overflow_mode,
             quantization_mode=self.fixed_point_quantization_mode,
-        ).numpy())
-        w_full_int = fixed_point_to_int(
+        )))
+        w_full_int = _to_numpy(fixed_point_to_int(
             self._forward_kernel(),
             qspec=weight_qspec,
-            dtype=tf.int64,
+            dtype="int64",
             overflow_mode=self.overflow_mode,
             quantization_mode=self.fixed_point_quantization_mode,
-        ).numpy()  # (L,K,C,O)
-        neigh_idx = self.neigh_idx.numpy()
+        ))  # (L,K,C,O)
+        neigh_idx = np.asarray(self.neigh_idx)
 
         batch_size, _, num_frames, cin = x_int.shape
         _, _, cin_kernel, cout = w_full_int.shape
@@ -1278,7 +1272,7 @@ class TDSCAN(tf.keras.layers.Layer):
         for l, dt in enumerate(range(-self.eps_t, self.eps_t + 1)):
             # ``dt`` is the temporal offset of the current kernel slice.
             # Build matching source/destination frame ranges. Frames outside
-            # [0, T-1] are filled with pad_value exactly like the TensorFlow path.
+            # [0, T-1] are filled with pad_value exactly like the tensor path.
             if dt >= 0:
                 dst_slice = slice(0, num_frames - dt)
                 src_slice = slice(dt, num_frames)
@@ -1291,7 +1285,7 @@ class TDSCAN(tf.keras.layers.Layer):
             if self.neighbor_reduce != "sum":
                 # TDSCAN-max / -or: for each patch and each ring, the max (the bitwise OR) over the patches of the ring at this tap
                 # (pad_value for a missing neighbour or a sample outside the window), times the weight of the ring. Written with
-                # explicit loops, independently of the TensorFlow path.
+                # explicit loops, independently of the tensor path.
                 frames = np.full((batch_size, num_frames, self.N + 1, cin), pad_int, dtype=np.int64)       # index N: a missing neighbour
                 if has_valid_temporal_samples:
                     frames[:, dst_slice, :self.N, :] = np.transpose(x_int[:, :, src_slice, :], (0, 2, 1, 3))
@@ -1326,37 +1320,37 @@ class TDSCAN(tf.keras.layers.Layer):
                     # and temporal tap ``l``.
                     spatial_acc[:, :, l, n, :] += contrib
 
-        spatial_acc = self._requantize_int(
+        spatial_acc = _to_numpy(self._requantize_int(
             spatial_acc,
             src_qspec=self._derive_convolution_qspec(input_qspec, weight_qspec),
             dst_qspec=convolution_qspec,
-            dtype=tf.int64,
+            dtype="int64",
             overflow_mode=self.overflow_mode,
             quantization_mode=self.fixed_point_quantization_mode,
             rescale_shift=convolution_rescale_shift,
-        ).numpy()
+        ))
 
         # Stage 3: sum the already-normalized spatial values over the temporal taps
         # and normalize again to the wider temporal accumulator register.
         temporal_acc = np.sum(spatial_acc, axis=2, dtype=np.int64)  # (B,T,N,O)
-        temporal_acc = self._requantize_int(
+        temporal_acc = _to_numpy(self._requantize_int(
             temporal_acc,
             src_qspec=temporal_source_qspec,
             dst_qspec=temporal_qspec,
-            dtype=tf.int64,
+            dtype="int64",
             overflow_mode=self.overflow_mode,
             quantization_mode=self.fixed_point_quantization_mode,
             rescale_shift=temporal_rescale_shift,
-        ).numpy()
+        ))
 
         # Stage 4: convert the final fixed-point integer accumulator back to
         # float so the result can be compared directly with the TF output.
-        out = fixed_point_from_int(
+        out = _to_numpy(fixed_point_from_int(
             temporal_acc,
             qspec=temporal_qspec,
-            dtype=tf.float32,
+            dtype="float32",
             overflow_mode=self.overflow_mode,
-        ).numpy()
+        ))
 
         # Match the public layer output layout: (B,T,N,O) -> (B,N,T,O).
         return np.transpose(out, (0, 2, 1, 3))
@@ -1373,13 +1367,13 @@ class TDSCAN(tf.keras.layers.Layer):
         jitter_std = 0.05  # 5% relative noise keeps ordering across rings
 
         def init(shape, dtype=None):
-            dtype = dtype or tf.keras.backend.floatx()
+            dtype = keras.backend.standardize_dtype(dtype or keras.backend.floatx())
             _, R, _, _, _ = shape
-            base = 1.0 / (tf.range(R, dtype=dtype) + 1.0)  # ring0=1.0, ring1=0.5, ...
-            scale = tf.reshape(base, (1, R, 1, 1, 1))
-            noise = tf.random.truncated_normal(shape, mean=0.0, stddev=jitter_std, dtype=dtype)
+            base = 1.0 / (ops.arange(R, dtype=dtype) + 1.0)  # ring0=1.0, ring1=0.5, ...
+            scale = ops.reshape(base, (1, R, 1, 1, 1))
+            noise = keras.random.truncated_normal(shape, mean=0.0, stddev=jitter_std, dtype=dtype)
             w = scale * (1.0 + noise)
-            return tf.maximum(w, tf.constant(1e-4, dtype=dtype))  # keep positive
+            return ops.maximum(w, ops.convert_to_tensor(1e-4, dtype=dtype))  # keep positive
 
         return init
 

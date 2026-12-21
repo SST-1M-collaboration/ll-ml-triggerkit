@@ -7,8 +7,6 @@ import warnings
 
 import numpy as np
 import pytest
-
-pytest.importorskip("tensorflow")
 from synthetic import write_ctapipe_h5
 from triggerkit.data import NsbSet, Simulation, TriggerDataset
 
@@ -105,53 +103,24 @@ def test_exact_metrics_is_silent_when_both_classes_are_there():
 
 
 def test_a_dataset_read_from_ram_tells_keras_how_many_batches_it_has(tmp_path):
-    """The filter that drops the last short batch made the cardinality UNKNOWN, and Keras warned "Your input ran out of data" at the end of every epoch."""
+    """Keras must know the number of batches of an epoch (it warned "Your input ran out of data" at the end of every epoch when it did not)."""
     from triggerkit.cascade import Fixed
 
     gamma, nsb = _files(tmp_path)
     ds = TriggerDataset(Simulation(gamma=gamma, nsb=NsbSet(nsb)), batch_size=8, tel_id_only=1, percent_validation=0.25, load_ram=True, window=Fixed(0, 16))
     for split in ds.train_val_datasets():
-        n = int(split.cardinality())
-        assert n > 0 and n == sum(1 for _ in split), n                  # the announced number of batches is the number read (tf.data checks it too)
+        n = len(split)
+        assert n > 0 and n == sum(1 for _ in split), n                  # the announced number of batches is the number read
 
 
-def test_a_streamed_dataset_still_has_an_unknown_cardinality(tmp_path):
+def test_a_streamed_dataset_counts_its_batches_once(tmp_path):
+    """A streamed split is read once when it is built, to count its batches: the number it announces is the number a pass gives."""
     from triggerkit.cascade import Fixed
 
     gamma, nsb = _files(tmp_path)
     ds = TriggerDataset(Simulation(gamma=gamma, nsb=NsbSet(nsb)), batch_size=8, tel_id_only=1, percent_validation=0.25, load_ram=False, window=Fixed(0, 16))
     train, _ = ds.train_val_datasets()
-    assert int(train.cardinality()) < 0                                 # not known before reading: nothing is claimed
-
-
-def test_train_val_datasets_prints_what_each_split_holds(tmp_path, capsys):
-    from triggerkit.cascade import Fixed
-
-    gamma, nsb = _files(tmp_path)
-    ds = TriggerDataset(Simulation(gamma=gamma, nsb=NsbSet(nsb[:3], val=nsb[3:])), batch_size=8, tel_id_only=1, percent_validation=0.25, load_ram=True, window=Fixed(0, 16))
-    train, val = ds.train_val_datasets()
-    printed = capsys.readouterr().out
-    assert "TriggerDataset: what each split holds" in printed and "gamma" in printed and "nsb" in printed
-    for name, split in (("train", train), ("val", val)):
-        read = {"gamma": 0, "nsb": 0}
-        for features, _ in split:
-            particle = features["particle"].numpy().reshape(-1)
-            read["gamma"] += int((particle == 1).sum()); read["nsb"] += int((particle == 0).sum())
-        counted = ds._splits[name]["events"]
-        assert sum(counted.values()) == sum(read.values()), name                              # full batches only, as the training reads them
-        if name == "val":
-            assert counted == {k: v for k, v in read.items() if v}                            # the validation: the same events at every pass
-        else:
-            assert all(abs(counted.get(k, 0) - v) < 8 for k, v in read.items())               # the training is reshuffled: the dropped short batch differs, by less than a batch
-    assert ds._splits["train"]["files"]["nsb"] == nsb[:3] and ds._splits["val"]["files"]["nsb"] == nsb[3:]
-    assert ds.summary() in printed                                    # a second call gives the same table, from the kept counts
-
-
-def test_a_streamed_split_is_not_counted(tmp_path, capsys):
-    from triggerkit.cascade import Fixed
-
-    gamma, nsb = _files(tmp_path)
-    ds = TriggerDataset(Simulation(gamma=gamma, nsb=NsbSet(nsb)), batch_size=8, tel_id_only=1, percent_validation=0.25, load_ram=False, window=Fixed(0, 16))
-    ds.train_val_datasets()
-    printed = capsys.readouterr().out
-    assert "?" in printed and "not counted" in printed
+    batches = [train[i] for i in range(len(train))]
+    assert len(train) > 0 and all(len(label) == 8 and features["waveform"].shape == (8, 1, 432, 16) for features, label in batches)
+    train.on_epoch_begin()                                              # a new epoch is a new pass, of the same number of batches
+    assert sum(len(train[i][1]) for i in range(len(train))) == 8 * len(train)

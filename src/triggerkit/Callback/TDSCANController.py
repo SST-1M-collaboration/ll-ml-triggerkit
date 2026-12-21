@@ -1,9 +1,10 @@
-import tensorflow as tf
+import keras
+from keras import ops
 from triggerkit.Stages.TDSCAN import TDSCAN
 # imp
 
-class TDSCANController(tf.keras.callbacks.Callback):
-    def __init__(self, tdscan_layer: TDSCAN, model: tf.keras.Model, print_weights: bool = False):
+class TDSCANController(keras.callbacks.Callback):
+    def __init__(self, tdscan_layer: TDSCAN, model: keras.Model, print_weights: bool = False):
         super().__init__() # initialize the base class
         self.layer = tdscan_layer
         # Store reference; Keras will attach the real model via set_model.

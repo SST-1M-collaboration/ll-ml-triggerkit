@@ -71,7 +71,7 @@ otherwise 0, like the noise. The loss is an ordinary cross-entropy on the labels
 Positive and negative weight both 0: the board is **free**. ::
 
     def in_window(n_pe):                                     # a "shape": any function n_pe -> weight in [0, 1]
-        return tf.cast((n_pe >= 50) & (n_pe <= 200), tf.float32)
+        return ops.cast(ops.logical_and(n_pe >= 50, n_pe <= 200), "float32")   # from keras import ops
 
     NpeWeighting(50, 200, shape=in_window, below="ignore",   n_cut=50, n_max=200)   # A: what the example script does
     NpeWeighting(50, 200, shape=in_window, below="negative", n_cut=50, n_max=200)   # B: outside the window is noise, above 200 too
@@ -267,8 +267,8 @@ What a batch looks like
 
     def weighted_bce(y_true, y_pred):
         target, weight = y_true[..., 0], y_true[..., 1]
-        bce = tf.nn.sigmoid_cross_entropy_with_logits(labels=target, logits=y_pred)
-        return tf.math.divide_no_nan(tf.reduce_sum(weight * bce), tf.reduce_sum(weight))
+        bce = ops.binary_crossentropy(target, y_pred, from_logits=True)
+        return ops.divide_no_nan(ops.sum(weight * bce), ops.sum(weight))
 
 The metrics (``pack_eval``) are per EVENT: the hard label and "at least one board in the zone" (``max`` over the boards). The protons are left out, because the cut is set on the noise alone.
 

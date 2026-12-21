@@ -69,12 +69,12 @@ from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
-import tensorflow as tf
+import keras
+from keras import ops as keras_ops
 
 from triggerkit.FileIO.FileOpenerCTAO import (
     AsyncFileOpenerProcess,
     SimTelTFDataset,
-    iterate_batches,
     SimTelTFDatasetConfig,
 )
 from triggerkit.Stages.OrMerge import OrMerge
@@ -126,15 +126,8 @@ TRIG_TIME_MODES = ("rising", "falling", "middle")
 
 def _collapse_to_event(score):
     """Reduce a per-pixel / per-filter score tensor to one value per event (max)."""
-    score = tf.cast(score, tf.float32)
-    rank = score.shape.rank
-    if rank is None:
-        score = tf.reshape(score, (tf.shape(score)[0], -1))
-        return tf.reduce_max(score, axis=1).numpy()
-    if rank == 1:
-        return score.numpy().reshape(-1)
-    axes = tuple(range(1, rank))
-    return tf.reduce_max(score, axis=axes).numpy().reshape(-1)
+    score = np.asarray(keras_ops.convert_to_numpy(score), dtype=np.float32)
+    return score.reshape(score.shape[0], -1).max(axis=1) if score.ndim > 1 else score.reshape(-1)
 
 
 def trigger_times(above, mode="rising"):
@@ -165,9 +158,17 @@ def _crop(wf, starts, length):
     n, n_pix, n_t = wf.shape
     if length == n_t and not np.any(starts):
         return wf
-    idx = starts[:, None] + np.arange(length)[None, :]
-    idx = np.broadcast_to(idx[:, None, :], (n, n_pix, length))
-    return np.take_along_axis(wf, idx, axis=2)
+    starts = np.asarray(starts)
+    first = int(starts[0]) if n else 0
+    if n and np.all(starts == first) and 0 <= first and first + length <= n_t:
+        # one window for every event (a fixed window, the usual case): a slice, copied (the result was always a new array)
+        return wf[:, :, first:first + length].copy()
+    # a window per event: one row of samples per event, gathered for every pixel at once. The index used to be broadcast to the size of the waveforms
+    # (n, n_pix, length) for take_along_axis, which took most of the time of the statistics; the result is the same.
+    idx = starts[:, None] + np.arange(length)[None, :]                     # (n, length); out of range: IndexError, as before
+    if n and (idx.min() < 0 or idx.max() >= n_t):
+        raise IndexError(f"a window leaves the {n_t} samples of the datacube (starts {int(starts.min())}..{int(starts.max())}, length {length})")
+    return wf[np.arange(n)[:, None, None], np.arange(n_pix)[None, :, None], idx[:, None, :]]
 
 
 
@@ -366,7 +367,7 @@ class TriggerCascade:
             return None
         history = getattr(thr.input, "_keras_history", None)
         pool = history[0] if history else None
-        if not isinstance(pool, (tf.keras.layers.GlobalMaxPooling2D, TrainSoftMaxPool2D)):
+        if not isinstance(pool, (keras.layers.GlobalMaxPooling2D, TrainSoftMaxPool2D)):
             return None
         shape = tuple(pool.input.shape)
         if len(shape) != 4 or shape[2] != stage.num_samples:
@@ -402,12 +403,13 @@ class TriggerCascade:
         )
 
     def _dataset(self, gamma_files, nsb_files, config):
+        """The numpy batches of the files."""
         return SimTelTFDataset(
             gamma_files=gamma_files,
             nsb_files=nsb_files,
             opener_cls=AsyncFileOpenerProcess,
             config=config,
-        ).dataset()
+        ).numpy_batches()
 
     @staticmethod
     def _pack_inputs(stage, wf, ped):
@@ -425,7 +427,7 @@ class TriggerCascade:
         if thr is None:
             raise ValueError(
                 f"stage has no TrainableThreshold layer; cannot calibrate its rate.")
-        return tf.keras.Model(inputs=stage.model.inputs, outputs=thr.input), thr
+        return keras.Model(inputs=stage.model.inputs, outputs=thr.input), thr
 
     def _probe(self, k):
         """One model per stage: (fire output, pre-threshold score, per-sample map), cached.
@@ -442,7 +444,7 @@ class TriggerCascade:
                 outputs.append(thr.input)
             if pool is not None:
                 outputs.append(pool.input)
-            model = tf.keras.Model(inputs=stage.model.inputs, outputs=outputs)
+            model = keras.Model(inputs=stage.model.inputs, outputs=outputs)
             self._probes[k] = (model, thr, thr is not None, pool is not None)
         return self._probes[k]
 
@@ -458,7 +460,7 @@ class TriggerCascade:
                  else np.full(n, np.nan, np.float32))
         times = np.full(n, -1, dtype=np.int64)
         if has_map:
-            per_sample = tf.cast(res[2], tf.float32).numpy().max(axis=(1, 3))     # (n, T)
+            per_sample = np.asarray(keras_ops.convert_to_numpy(res[2]), dtype=np.float32).max(axis=(1, 3))     # (n, T)
             tau = float(thr.tau.numpy().flatten()[0])
             above = per_sample >= tau if thr.comparison == "ge" else per_sample > tau
             ok = fired & above.any(axis=1)
@@ -524,8 +526,8 @@ class TriggerCascade:
                     return passed, np.empty((0,), np.float32), None
                 break
             starts = self._window_starts(k, rows, rec["t_trig"])
-            wf_k = tf.convert_to_tensor(_crop(wf[rows], starts, stage.num_samples))
-            inputs = self._pack_inputs(stage, wf_k, tf.convert_to_tensor(ped[rows]))
+            wf_k = _crop(wf[rows], starts, stage.num_samples)
+            inputs = self._pack_inputs(stage, wf_k, ped[rows])
             fired, score, t_rel = self._run_stage(k, inputs)
             if k == stop_at:
                 if not self._probe(k)[2]:
@@ -549,13 +551,12 @@ class TriggerCascade:
         ds = self._dataset(gamma_files if label == 1 else [],
                            nsb_files if label == 0 else [], config)
         n_total = 0
-        for feat, lbl in iterate_batches(ds):
-            keep = tf.reshape(tf.cast(lbl, tf.int32), (-1,)).numpy() == label
+        for feat, lbl in ds:
+            keep = np.asarray(lbl, dtype=np.int32).reshape(-1) == label
             if not np.any(keep):
                 continue
-            wf = tf.reshape(tf.cast(feat["waveform"], tf.uint16),
-                            (-1, self.num_pixels, self.data_num_samples)).numpy()[keep]
-            ped = tf.reshape(tf.cast(feat["pedestal"], tf.int32), (-1, self.num_pixels)).numpy()[keep]
+            wf = np.asarray(feat["waveform"], dtype=np.uint16).reshape(-1, self.num_pixels, self.data_num_samples)[keep]
+            ped = np.asarray(feat["pedestal"], dtype=np.int32).reshape(-1, self.num_pixels)[keep]
             extras = {key: np.asarray(feat[key]).reshape(-1)[keep]
                       for key in ("event_id", "n_pe", "energy") if key in feat}
             if max_events is not None:

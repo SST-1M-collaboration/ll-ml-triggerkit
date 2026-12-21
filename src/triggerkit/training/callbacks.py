@@ -7,10 +7,11 @@ body, not the generic CNN.
 """
 
 import numpy as np
-import tensorflow as tf
+import keras
+from keras import ops
 
 
-class PerFilterAUCLogger(tf.keras.callbacks.Callback):
+class PerFilterAUCLogger(keras.callbacks.Callback):
     """One concise line per epoch: loss + best AUC + the per-filter AUC array.
 
     Replaces the wide live progress bar (which redraws all auc_fk columns and is
@@ -43,7 +44,7 @@ class PerFilterAUCLogger(tf.keras.callbacks.Callback):
         print("  ".join(parts), flush=True)
 
 
-class WeightStatsLogger(tf.keras.callbacks.Callback):
+class WeightStatsLogger(keras.callbacks.Callback):
     """Per-epoch, one line per TDSCAN filter: weight mean, std, and val AUC.
 
     Lets you watch the mean/std penalties (PerFilterMeanRegularizer) act during

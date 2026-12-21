@@ -5,7 +5,6 @@ import os
 import numpy as np
 import pytest
 
-tf = pytest.importorskip("tensorflow")
 
 from synthetic import N_PIX, write_ctapipe_h5
 from triggerkit.TriggerChain import TriggerChain
@@ -124,7 +123,7 @@ def test_trigger_time_modes_on_a_known_pulse(files50):
         casc = TriggerCascade([patch7(files50), patch7(files50, 32)],
                               windows=[Full(), AlignedClamped(32, 16)], trig_time=mode)
         wf, ped = batch(50, pulse=(40, 43))
-        fired, t = casc._fire_and_times(0, tf.convert_to_tensor(wf))
+        fired, t = casc._fire_and_times(0, wf)
         assert fired.tolist() == [True] and t.tolist() == [expected]
 
 

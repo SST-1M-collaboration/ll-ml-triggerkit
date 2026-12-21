@@ -20,7 +20,7 @@ import sys
 import dataclasses
 
 import numpy as np
-import tensorflow as tf
+import keras
 
 from triggerkit import training
 from triggerkit.FileIO.FileOpenerCTAO import SimTelTFDatasetConfig  # noqa: F401
@@ -49,9 +49,12 @@ def main():
     LR = float(os.environ.get("TC_LR", LR))
     KEEP_ABS_TIME = os.environ.get("TC_KEEP_ABS_TIME", "0") == "1"
 
-    for _g in tf.config.list_physical_devices("GPU"):
-        tf.config.experimental.set_memory_growth(_g, True)
-    tf.keras.utils.set_random_seed(SEED)
+    if keras.backend.backend() == "tensorflow":                     # TensorFlow takes the whole GPU memory unless told to grow
+        import tensorflow as tf
+
+        for _g in tf.config.list_physical_devices("GPU"):
+            tf.config.experimental.set_memory_growth(_g, True)
+    keras.utils.set_random_seed(SEED)
     print(f"{len(GAMMA)} runs gamma, {len(NSB)} run nsb, share={SHARE!r}, "
          f"epochs={EPOCHS}, lr={LR:.2g}, keep_abs_time={KEEP_ABS_TIME}")
 
@@ -86,13 +89,13 @@ def main():
     threshold.tau.assign(init_tau)
     threshold.set_trainable(False)
 
-    chain.model = tf.keras.Model(inputs=chain.model_inputs(), outputs=score)
+    chain.model = keras.Model(inputs=chain.model_inputs(), outputs=score)
     # steps/epoch = (gamma + nsb) train budget / batch ; a wrong count makes the
     # cosine hit its floor halfway and the run trains at ~0 lr for the rest
     STEPS = (GAMMA_TRAIN + NSB_TRAIN) // BATCH
-    sched = tf.keras.optimizers.schedules.CosineDecay(LR, EPOCHS * STEPS, alpha=0.01)
+    sched = keras.optimizers.schedules.CosineDecay(LR, EPOCHS * STEPS, alpha=0.01)
     chain.model.compile(
-        optimizer=tf.keras.optimizers.Adam(sched),
+        optimizer=keras.optimizers.Adam(sched),
         loss=training.make_pairwise_auc_loss(sharpness=float(temp)),
         metrics=[training.PairwiseAUCMetric(name="auc")],
     )
@@ -102,7 +105,7 @@ def main():
     # uses this -- without it the delivered model is whatever the LAST epoch
     # happened to land on, not the best one (memory: +0.006 for free on the
     # baseline model, same trick).
-    best_cb = tf.keras.callbacks.EarlyStopping(
+    best_cb = keras.callbacks.EarlyStopping(
         monitor="val_auc", mode="max", patience=EPOCHS + 1,
         restore_best_weights=True, verbose=1)
     hist = chain.train_chain(epochs=EPOCHS, callbacks=[best_cb], verbose=2,
@@ -116,8 +119,8 @@ def main():
     # La metrique par lot moyenne des AUC de 64 evenements ; l AUC globale range
     # tous les evenements ensemble. C est cette derniere qui se compare au 0.7126
     # du bac a sable, et au 0.6957 du TDSCAN sur le meme decoupage.
-    _, val_ds = dataset.train_val_datasets()
-    scorer = tf.keras.Model(chain.model.input, score)
+    _, val_ds = dataset.train_val_datasets()             # numpy batches
+    scorer = keras.Model(chain.model.input, score)
     S, Y = [], []
     CHUNK = 32   # HexOverTime voit B*T images : 32 evenements = 1600 images
     for feats, y in val_ds:

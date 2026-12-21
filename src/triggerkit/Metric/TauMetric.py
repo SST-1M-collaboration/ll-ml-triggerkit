@@ -1,7 +1,8 @@
-import tensorflow as tf
+import keras
+from keras import ops
 from triggerkit.Stages.TrainableThreshold import TrainableThreshold
 
-class TauMetric(tf.keras.metrics.Metric):
+class TauMetric(keras.metrics.Metric):
     def __init__(self, threshold_layer: TrainableThreshold, name="tau", **kwargs):
         super().__init__(name=name, **kwargs)
         self.threshold_layer = threshold_layer

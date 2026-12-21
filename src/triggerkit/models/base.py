@@ -95,7 +95,7 @@ def build_chain(source, body, *, filters=1, head_name="classifier",
         body's own main trainable layer (e.g. the TDSCAN layer) for a self-headed
         body. Values may be lists for a multi-branch body.
     """
-    from tensorflow import keras
+    import keras
 
     chain = _as_chain(source)
     handles = body.build(chain)

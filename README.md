@@ -9,20 +9,27 @@ The environment is described by `pyproject.toml` (Poetry); `poetry.lock` pins th
 hls4ml export were validated with (TensorFlow 2.20, Keras 3.12, HGQ2 0.1.9, hls4ml 1.3.0).
 
 ```bash
-poetry install                    # core + tests (the exact locked versions)
-poetry install -E qat             # + keras-hexagdly, HGQ2 and hls4ml (fully quantized models and their export)
-poetry install -E hexcnn          # + hex CNN bodies only (keras-hexagdly)
+poetry install                    # core + tests (the exact locked versions), WITHOUT a Keras backend: conversion, merge, night report, reading statistics files
+poetry install -E tensorflow      # + the Keras backend, needed by the chains, the dataset and the trainings; or -E jax, or -E torch
+poetry install -E tensorflow -E qat      # + keras-hexagdly, HGQ2 and hls4ml (fully quantized models and their export)
+poetry install -E tensorflow -E hexcnn   # + hex CNN bodies only (keras-hexagdly)
 poetry install -E viewer          # + pyqtgraph, PyQt5: the simtel viewer (`triggerkit-viewer`)
 ```
 
+**Keras backend.** triggerkit is written with `keras.ops` and imports neither TensorFlow, PyTorch nor JAX: install the one you train with (the extras `tensorflow`,
+`torch`, `jax`; **none is installed by default**: without one the chains, `TriggerDataset` and the trainings fail at `import keras`) and choose it with the environment variable `KERAS_BACKEND`
+(`tensorflow`, the default of Keras, `jax` or `torch`) before the first `import keras`. The reference trainings, the statistics and the hls4ml exports were made under
+TensorFlow. Under JAX the fixed-point arithmetic (a stage with `quantize_step`) needs `jax.config.update("jax_enable_x64", True)`. Under PyTorch Keras does not compile the model: a training is several
+times slower. A script written for the TensorFlow-only versions keeps running under the TensorFlow backend: see "Keras backend" in the installation page of the docs.
+
 sst1mpipe (git tag `v0.32.0a2`, not on PyPI) is a core dependency: it reads the real SST-1M files (`*.fits.fz`), and its camera matrices and trigger emulator are the numpy
-FADC, patch7 and TDSCAN of triggerkit (the TensorFlow stages are triggerkit's own). It brings ctapipe 0.32 and protozfits; `import triggerkit` loads protozfits with
+FADC, patch7 and TDSCAN of triggerkit (the Keras stages are triggerkit's own). It brings ctapipe 0.32 and protozfits; `import triggerkit` loads protozfits with
 `RTLD_DEEPBIND`, otherwise TensorFlow imported before it segfaults (see `triggerkit._load_protozfits`).
 
-`pip` works too (it ignores the lock, so the versions may differ): `pip install -e .`, `pip install -e '.[qat]'`; the tests then need `pip install pytest` (Poetry installs it).
+`pip` works too (it ignores the lock, so the versions may differ): `pip install -e '.[tensorflow]'`, `pip install -e '.[tensorflow,qat]'`; the tests then need `pip install pytest` (Poetry installs it).
 The commands `triggerkit-convert`, `triggerkit-merge`, `triggerkit-viewer` and `triggerkit-night-report` are created when the package is installed: after an update that adds one,
 install again (`pip install -e .`), or run the module (`python -m triggerkit.tools.convert`, `python -m triggerkit.tools.merge`, `python -m triggerkit.viewer`, `python -m triggerkit.realdata.report`).
-On a GPU machine, add the CUDA libraries of TensorFlow: `pip install "tensorflow[and-cuda]==2.20.0"` inside the environment.
+On a GPU machine with the TensorFlow backend, add its CUDA libraries: `pip install "tensorflow[and-cuda]==2.20.0"` inside the environment.
 
 ```python
 import triggerkit
@@ -84,7 +91,7 @@ driven offscreen with PyQt5 under the system Python 3.10; it was not run yet in 
 * **Export**: PNG of the camera tab, mp4 of the camera view, cinematic 3D mp4 (needs `ffmpeg`).
 
 The offline R0alpha / patch7 / TDSCAN use the deployed chain (sst1mpipe's FADC, `DigiCam.cluster_7_matrix` and `TriggerTDSCANEmulator`, the deployed power-of-2 ring weights): the TDSCAN score equals the
-TensorFlow chain's and reproduces the FPGA decisions on recorded real traces. The true signal is a statistical equivalent of a noise-free sim_telarray run, checked on bright showers
+Keras chain's and reproduces the FPGA decisions on recorded real traces. The true signal is a statistical equivalent of a noise-free sim_telarray run, checked on bright showers
 only. The sim_telarray configuration files named in a file (pulse shape, single-p.e. spectrum) are looked for in `src/triggerkit/camera/data/` and then in the folders of the
 environment variable `TRIGGERKIT_SIMTEL_CONFIG_DIRS` (separated like `PATH`). The sample simtel files are not part of the package. `triggerkit.viewer.core` has no Qt in it and can
 be used from scripts: `core.index_file(path)` lists the events, `core.EventReader(path).get(event_id, tel)` gives one with `.adc`, `.sig`, `.PT`, `.score`, `.p7`.

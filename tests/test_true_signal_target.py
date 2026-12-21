@@ -1,9 +1,6 @@
 """``targets=("class", "true_signal")``: the noise-free signal of the HDF5 files converted with ``--true-signal`` as a feature of the batches."""
 import numpy as np
 import pytest
-
-tf = pytest.importorskip("tensorflow")
-
 from synthetic import N_PIX, write_ctapipe_h5
 from triggerkit.camera import sst1m
 from triggerkit.FileIO.AsyncFileOpener import FileOpenerCTAO
@@ -24,8 +21,8 @@ def files(tmp_path_factory):
 def collect(ds):
     out = {"wf": [], "ts": [], "label": [], "event_id": []}
     for features, label in ds:
-        out["wf"].append(features["waveform"].numpy()[:, 0]); out["ts"].append(features["true_signal"].numpy())
-        out["label"].append(label.numpy().reshape(-1)); out["event_id"].append(features["event_id"].numpy())
+        out["wf"].append(np.asarray(features["waveform"])[:, 0]); out["ts"].append(np.asarray(features["true_signal"]))
+        out["label"].append(np.asarray(label).reshape(-1)); out["event_id"].append(np.asarray(features["event_id"]))
     return {k: np.concatenate(v) for k, v in out.items()}
 
 

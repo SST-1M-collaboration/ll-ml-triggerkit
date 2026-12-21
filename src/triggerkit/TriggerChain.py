@@ -11,7 +11,8 @@ import builtins
 from ctapipe.visualization import CameraDisplay
 from ctapipe.instrument import CameraGeometry
 
-import tensorflow as tf
+import keras
+from keras import ops as keras_ops
 
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
@@ -30,7 +31,7 @@ from triggerkit.Stages.OrMerge import OrMerge
 from triggerkit.Stages.FADC import FADC, FADCList
 from triggerkit.FileIO.paths import normalize_files
 from triggerkit.Helper.history import load_history, load_legacy_npy_history, save_history
-from triggerkit.FileIO.FileOpenerCTAO import FileOpenerCTAO, AsyncFileOpenerProcess, SimTelTFDataset, SimTelTFDatasetConfig, iterate_batches
+from triggerkit.FileIO.FileOpenerCTAO import FileOpenerCTAO, AsyncFileOpenerProcess, SimTelTFDataset, SimTelTFDatasetConfig, prefetch_batches
 
 from triggerkit.Loss.RateConstrainedBCE import RateConstrainedBCE
 
@@ -49,6 +50,16 @@ from triggerkit.Statistics.H5StatsWriter import (
 from triggerkit.Statistics.metrics import roc_auc_mann_whitney, pick_threshold_from_scores
 
 from triggerkit.Helper.Quantize import FixedPointConstraint
+
+
+class _FirstBatches:
+    """The first ``n`` batches of an indexable loader, as an iterable that can be iterated again (what ``dataset.take(n)`` was for GradNormLogger)."""
+
+    def __init__(self, batches, n):
+        self.batches, self.n = batches, int(n)
+
+    def __iter__(self):
+        return (self.batches[i] for i in range(min(len(self.batches), self.n)))
 
 
 class _PlainFold:
@@ -198,8 +209,8 @@ class TriggerChain:
     else:
         raise ValueError(f"Unsupported camera {self.camera_name}: only SST-1M (DigiCam) is supported")
     self.window_size = (1.0 / self.sampling_rate_hz) * self.num_samples  # in seconds
-    self.input_layer = tf.keras.Input(shape=(self.num_pixels, self.num_samples), dtype=tf.uint16, name="waveform")
-    self.input_baseline = tf.keras.Input(shape=(self.num_pixels,), dtype=tf.int32, name="pedestal")
+    self.input_layer = keras.Input(shape=(self.num_pixels, self.num_samples), dtype="uint16", name="waveform")
+    self.input_baseline = keras.Input(shape=(self.num_pixels,), dtype="int32", name="pedestal")
     self.last_layer = self.input_layer
     # input_baseline is only wired into the graph by the "fadc" stage; track
     # that explicitly instead of inferring it from camera_name (see
@@ -224,7 +235,9 @@ class TriggerChain:
   def _reshape_waveform(self, wf):
     """(-1, num_pixels, num_samples) view of a raw waveform batch read from the files."""
     self._require_full_datacube()
-    return tf.reshape(wf, (-1, self.num_pixels, self.num_samples))
+    if isinstance(wf, np.ndarray):
+        return wf.reshape(-1, self.num_pixels, self.num_samples)
+    return keras_ops.reshape(wf, (-1, self.num_pixels, self.num_samples))
 
   def model_inputs(self):
     """Keras inputs of a model built on this chain, as ``Model(inputs=...)`` wants them.
@@ -299,7 +312,7 @@ class TriggerChain:
             raise ValueError("TDSCAN no longer accepts 'quantize'. Use quantize_step with an explicit 'input' qspec.")
         if kwargs.get('frac_bits', None) is not None or kwargs.get('word_bits', None) is not None:
             raise ValueError("TDSCAN no longer accepts 'word_bits'/'frac_bits'. Use quantize_step with explicit qspecs.")
-        initializer = kwargs.get('initializer', tf.keras.initializers.RandomNormal(mean=1.0, stddev=0.5))
+        initializer = kwargs.get('initializer', keras.initializers.RandomNormal(mean=1.0, stddev=0.5))
         neighbors = getTDSCANNeighbors(eps_xy=eps_xy, camera_name=self.camera_name, n_pixels=self.num_pixels)
         tdscan_layer = TDSCAN(neighbors, eps_t=eps_t, eps_xy=eps_xy, filters=filters, share_neighbors=share_neighbors, input_geometry=self.last_geom, quantize_step=quantize_step, overflow_mode=overflow_mode, quantization_mode=quantization_mode, rescale_shift=rescale_shift, pad_value=pad_value, fake_quant_accumulators=fake_quant_accumulators, mean_penalty_lambda=mean_penalty_lambda, mean_penalty_target=mean_penalty_target, std_penalty_lambda=std_penalty_lambda, std_penalty_target=std_penalty_target, initializer=initializer, neighbor_reduce=neighbor_reduce)
         self.last_layer = tdscan_layer(self.last_layer)
@@ -362,11 +375,11 @@ class TriggerChain:
         self.last_geom = trainable_threshold_layer.output_geometry
         return trainable_threshold_layer
     elif stage_name == "global_max_pooling_2d":
-        self.last_layer = tf.keras.layers.GlobalMaxPooling2D()(self.last_layer)
+        self.last_layer = keras.layers.GlobalMaxPooling2D()(self.last_layer)
         return self.last_layer
     elif stage_name == "rescaling":
         scale = kwargs.get('scale', 1./255)
-        self.last_layer = tf.keras.layers.Rescaling(scale)(self.last_layer)
+        self.last_layer = keras.layers.Rescaling(scale)(self.last_layer)
         return self.last_layer
     elif stage_name == "train_softmax_pooling_2d":
         beta = kwargs.get('beta', 5.0)
@@ -430,7 +443,7 @@ class TriggerChain:
         # metrics...): the dict below only covers the original trigger stages.
         from triggerkit.models import register_custom_objects
         register_custom_objects()
-        self.model = tf.keras.models.load_model(self.model_path, custom_objects={
+        self.model = keras.models.load_model(self.model_path, custom_objects={
             'TDSCAN': TDSCAN,
             'TrainableThreshold': TrainableThreshold,
             'FADC': FADC,
@@ -460,7 +473,7 @@ class TriggerChain:
                 print(f"Ignoring legacy history {stem}_history.npy: it is a pickle, and loading it "
                       "can execute code. Pass trust_legacy_history=True if you made this file.")
         if history is not None:
-            self.model.history = tf.keras.callbacks.History()
+            self.model.history = keras.callbacks.History()
             self.model.history.history = history
         # a reloaded model decides whether the pedestal is an input, not the stages added before
         self._baseline_connected = len(self.model.inputs) == 2
@@ -470,12 +483,12 @@ class TriggerChain:
     # in; otherwise Keras rejects it as disconnected ("inputs not connected
     # to outputs").
     if not self._baseline_connected:
-        self.model = tf.keras.Model(
+        self.model = keras.Model(
             inputs=self.input_layer,
             outputs=self.last_layer
         )
     else:
-        self.model = tf.keras.Model(
+        self.model = keras.Model(
             inputs=[self.input_layer, self.input_baseline],
             outputs=self.last_layer
         )
@@ -487,7 +500,7 @@ class TriggerChain:
         # probability (sigmoid or 0/1 bit): applying from_logits=True would take
         # a second sigmoid and distort the loss.
         outputs_probability = isinstance(self.model.layers[-1], (TrainableThreshold, OrMerge))
-        loss = tf.keras.losses.BinaryCrossentropy(
+        loss = keras.losses.BinaryCrossentropy(
             from_logits=not outputs_probability, label_smoothing=0.0)
     
     # pass over each layer and show the weight of tdscan and trainable threhsold taking into account the quantization if enabled
@@ -503,7 +516,7 @@ class TriggerChain:
             print(f"Original tau weight: {weights}")
     
     if optimizer is None:
-        optimizer = tf.keras.optimizers.Adam(
+        optimizer = keras.optimizers.Adam(
             learning_rate=1e-3
         )
     
@@ -512,8 +525,8 @@ class TriggerChain:
     self.model.compile(
             optimizer=optimizer,
             loss=loss,
-            metrics=[tf.keras.metrics.Recall(name="gamma_recall"),
-                    tf.keras.metrics.BinaryAccuracy(name="accuracy"),
+            metrics=[keras.metrics.Recall(name="gamma_recall"),
+                    keras.metrics.BinaryAccuracy(name="accuracy"),
             # NSBRateHz(window_size_sec=self.window_size, name="nsb_hz", hard=True),
             # TauMetric(self.model.get_layer("trainable_threshold"), name="tau"),
             ])
@@ -536,12 +549,12 @@ class TriggerChain:
     """
     if not hasattr(self, "model") or self.model is None:
         if not self._baseline_connected:
-            self.model = tf.keras.Model(
+            self.model = keras.Model(
                 inputs=self.input_layer,
                 outputs=self.last_layer
             )
         else:
-            self.model = tf.keras.Model(
+            self.model = keras.Model(
                 inputs=[self.input_layer, self.input_baseline],
                 outputs=self.last_layer
             )
@@ -558,7 +571,7 @@ class TriggerChain:
         optimizer = (
             self.model.optimizer
             if hasattr(self.model, "optimizer") and self.model.optimizer is not None
-            else tf.keras.optimizers.Adam(learning_rate=1e-3)
+            else keras.optimizers.Adam(learning_rate=1e-3)
         )
 
     print("Compiling autoencoder model...")
@@ -684,7 +697,6 @@ class TriggerChain:
             percent_validation=percent_validation,
             seed=1337,
         )
-    train_ds, val_ds = dataset.train_val_datasets()
 
     # copy: never append our internal callbacks to the caller's own list
     callbacks = [] if callbacks is None else list(callbacks)
@@ -698,7 +710,7 @@ class TriggerChain:
             print("\nCtrl+C detected: will stop after current epoch and save the model...")
         stop_flags["requested"] = True
 
-    class _GracefulStopCallback(tf.keras.callbacks.Callback):
+    class _GracefulStopCallback(keras.callbacks.Callback):
         def on_epoch_end(self, epoch, logs=None):
             if stop_flags["requested"]:
                 print("Stopping requested by user; ending training after this epoch.")
@@ -713,7 +725,7 @@ class TriggerChain:
 
     # Always keep a safe checkpoint at the end of each epoch (weights only to reduce size/fragility).
     ckpt_path = self.generate_output_filename(folder=output_folder, base_name=base_name, suffix="weights_only.weights.h5")
-    ckpt_cb = tf.keras.callbacks.ModelCheckpoint(
+    ckpt_cb = keras.callbacks.ModelCheckpoint(
         filepath=ckpt_path,
         save_weights_only=True,
         save_freq="epoch"
@@ -722,7 +734,6 @@ class TriggerChain:
 
     callbacks.append(_GracefulStopCallback())
 
-    # train_ds / val_ds already come from the TriggerDataset above (val_ds may be None).
     # Match dataset inputs to model signature (waveform only vs waveform+pedestal)
     expects_baseline = True
     try:
@@ -733,35 +744,24 @@ class TriggerChain:
         print("Model expects 1 input; using waveform only (ignoring pedestal).")
 
 
-    def pack(features, label):
-        wf  = features["waveform"]
-        ped = features["pedestal"]
-
-        # Match model dtypes (optional but recommended)
-        wf  = tf.cast(wf, tf.uint16)
-        ped = tf.cast(ped, tf.int32)
-
-        # Force exactly the ranks/shapes the model expects
-        wf  = self._reshape_waveform(wf)  # -> (B,1296,50)
-        ped = tf.reshape(ped, (-1, self.num_pixels))                   # -> (B,1296)
-
-        # with TriggerDataset(npe_weighting=...) the label is the (B, 4) npe_channels (label, weights, zone flag), read by a weighted loss/metric
+    def pack_numpy(features, label, rng):
+        """A numpy batch of the loader as the model wants it: the waveform (and the pedestal) with the model's types and shapes, and the label (the (B, 4)
+        npe_channels with TriggerDataset(npe_weighting=...): label, weights, zone flag, read by a weighted loss/metric)."""
+        wf = self._reshape_waveform(np.asarray(features["waveform"], dtype=np.uint16))
+        ped = np.asarray(features["pedestal"], dtype=np.int32).reshape(-1, self.num_pixels)
         if "npe_channels" in features:
             label = features["npe_channels"]
-        if expects_baseline:
-            return (wf, ped), label
-        return wf, label
+        return ((wf, ped) if expects_baseline else wf), label
 
     print("Loading training and validation datasets into memory...")
-    train_ds_waveform = train_ds.map(pack, num_parallel_calls=tf.data.AUTOTUNE)
-    val_ds_waveform = (
-        val_ds.map(pack, num_parallel_calls=tf.data.AUTOTUNE) if val_ds is not None else None
-    )
-    print("Datasets loaded.")
+    # The numpy loader (a keras.utils.PyDataset), under every backend: numpy batches.
+    from triggerkit.data.keras_dataset import train_val_batches
 
-    # add grad_norm_logger callback to log the gradient norms of each layer during training
-    grad_norm_logger = GradNormLogger(sample_ds=train_ds_waveform.take(1000), verbose=verbose)
-    callbacks.append(grad_norm_logger)
+    train_ds_waveform, val_ds_waveform = train_val_batches(dataset, pack=pack_numpy)
+    # the gradient norms of a few batches at the end of each epoch (not for a streamed split: reading its batches here would take them from the training)
+    if hasattr(train_ds_waveform, "features"):
+        callbacks.append(GradNormLogger(sample_ds=_FirstBatches(train_ds_waveform, 1000), verbose=verbose))
+    print("Datasets loaded.")
     # print the size of each dataset and distribution of labels
     def print_dataset_info(ds, name):
         total = 0
@@ -769,7 +769,7 @@ class TriggerChain:
         nsb_count = 0
         for _, label in ds:
             # labels come batched; flatten to handle vector shapes safely
-            lbl = np.asarray(label.numpy())
+            lbl = np.asarray(keras_ops.convert_to_numpy(label))
             if getattr(dataset, "npe_weighting", None) is not None:
                 lbl = lbl[..., 0]                      # npe_channels: the label is channel 0
             lbl = lbl.ravel()
@@ -791,7 +791,6 @@ class TriggerChain:
     # Register signal handler for graceful stop.
     signal.signal(signal.SIGINT, _request_stop)
     try:
-        # with tf.device(f"/GPU:{use_gpu}" if use_gpu is not None else "/CPU:0"):
         history = self.model.fit(
             train_ds_waveform,
             validation_data=val_ds_waveform,
@@ -1030,11 +1029,8 @@ class TriggerChain:
         return wf_arr, ped_arr, y_arr
 
     def _build_dataset(gamma_files, nsb_files, max_gamma_samples, max_nsb_samples, n_pe_min, n_pe_max, shuffle, allow_empty=False):
-        feat_spec = {
-            "waveform": tf.TensorSpec(shape=(self.num_pixels, self.num_samples), dtype=tf.uint16),
-            "pedestal": tf.TensorSpec(shape=(self.num_pixels,), dtype=tf.int32),
-        }
-        label_spec = tf.TensorSpec(shape=(self.num_pixels,), dtype=tf.float32)
+        """The batches of the samples, numpy only (a keras.utils.PyDataset): read into RAM (``load_ram``) or from the files as the training goes."""
+        from triggerkit.data.keras_dataset import NumpyBatches, SampleBatches
 
         if load_ram:
             parts = []
@@ -1052,28 +1048,28 @@ class TriggerChain:
                     return None
                 raise ValueError("No samples loaded for autoencoder training. Check input files or filters.")
 
-            wf_all = np.concatenate([p[0] for p in parts], axis=0)
-            ped_all = np.concatenate([p[1] for p in parts], axis=0)
-            y_all = np.concatenate([p[2] for p in parts], axis=0)
+            features = {"waveform": np.concatenate([p[0] for p in parts], axis=0), "pedestal": np.concatenate([p[1] for p in parts], axis=0)}
+            targets = np.concatenate([p[2] for p in parts], axis=0)
+            # shuffled over the whole set at every epoch (it was a buffer of 10 000 samples); the last batch can be short
+            return NumpyBatches(features, targets, min(batch_size, len(targets)), shuffle=shuffle, transforms=[pack], drop_remainder=False)
 
-            ds = tf.data.Dataset.from_tensor_slices(({"waveform": wf_all, "pedestal": ped_all}, y_all))
-        else:
-            if not gamma_files and not nsb_files:
-                if allow_empty:
-                    return None
-                raise ValueError("No input files provided for autoencoder training.")
-            def gen():
-                for item in _iter_samples(gamma_files, 1, max_gamma_samples, n_pe_min, n_pe_max):
-                    yield item
-                for item in _iter_samples(nsb_files, 0, max_nsb_samples, None, None):
-                    yield item
-            ds = tf.data.Dataset.from_generator(gen, output_signature=(feat_spec, label_spec))
+        if not gamma_files and not nsb_files:
+            if allow_empty:
+                return None
+            raise ValueError("No input files provided for autoencoder training.")
 
-        if shuffle:
-            ds = ds.shuffle(10_000, reshuffle_each_iteration=True)
+        def gen():
+            for item in _iter_samples(gamma_files, 1, max_gamma_samples, n_pe_min, n_pe_max):
+                yield item
+            for item in _iter_samples(nsb_files, 0, max_nsb_samples, None, None):
+                yield item
 
-        ds = ds.batch(batch_size, drop_remainder=False)
-        return ds.prefetch(tf.data.AUTOTUNE)
+        try:
+            return SampleBatches(gen, batch_size, shuffle_buffer=10_000 if shuffle else 0, transforms=[pack])
+        except ValueError:
+            if allow_empty:
+                return None
+            raise
 
     # Match dataset inputs to model signature (waveform only vs waveform+pedestal)
     expects_baseline = True
@@ -1084,13 +1080,11 @@ class TriggerChain:
     if not expects_baseline:
         print("Model expects 1 input; using waveform only (ignoring pedestal).")
 
-    def pack(features, y_true):
-        wf  = tf.cast(features["waveform"], tf.uint16)
-        ped = tf.cast(features["pedestal"], tf.int32)
-
-        wf  = self._reshape_waveform(wf)
-        ped = tf.reshape(ped, (-1, self.num_pixels))
-        y   = tf.reshape(tf.cast(y_true, tf.float32), (-1, self.num_pixels))
+    def pack(features, y_true, rng):
+        """A numpy batch as the model wants it."""
+        wf  = self._reshape_waveform(np.asarray(features["waveform"], dtype=np.uint16))
+        ped = np.asarray(features["pedestal"], dtype=np.int32).reshape(-1, self.num_pixels)
+        y   = np.asarray(y_true, dtype=np.float32).reshape(-1, self.num_pixels)
 
         if expects_baseline:
             return (wf, ped), y
@@ -1106,7 +1100,7 @@ class TriggerChain:
         n_pe_max_train,
         shuffle=True,
         allow_empty=False
-    ).map(pack, num_parallel_calls=tf.data.AUTOTUNE)
+    )
 
     val_ds = _build_dataset(
         gamma_files_val,
@@ -1118,8 +1112,6 @@ class TriggerChain:
         shuffle=False,
         allow_empty=True
     )
-    if val_ds is not None:
-        val_ds = val_ds.map(pack, num_parallel_calls=tf.data.AUTOTUNE)
 
     callbacks = [] if callbacks is None else list(callbacks)
 
@@ -1132,7 +1124,7 @@ class TriggerChain:
             print("\nCtrl+C detected: will stop after current epoch and save the model...")
         stop_flags["requested"] = True
 
-    class _GracefulStopCallback(tf.keras.callbacks.Callback):
+    class _GracefulStopCallback(keras.callbacks.Callback):
         def on_epoch_end(self, epoch, logs=None):
             if stop_flags["requested"]:
                 print("Stopping requested by user; ending training after this epoch.")
@@ -1148,7 +1140,7 @@ class TriggerChain:
 
     # Always keep a safe checkpoint at the end of each epoch (weights only to reduce size/fragility).
     ckpt_path = self.generate_output_filename(folder=output_folder, base_name=base_name, suffix="weights_only.weights.h5")
-    ckpt_cb = tf.keras.callbacks.ModelCheckpoint(
+    ckpt_cb = keras.callbacks.ModelCheckpoint(
         filepath=ckpt_path,
         save_weights_only=True,
         save_freq="epoch"
@@ -1377,59 +1369,53 @@ class TriggerChain:
         n_samples = wf.shape[-1]
         if n_samples is not None:
             shift = max(-n_samples, min(n_samples, shift))
-        # Tile has no uint16 kernel on this TF build (raises UnimplementedError
-        # at run time, not at trace time) -- do the tile/concat in int32.
-        dtype = wf.dtype
-        wf32 = tf.cast(wf, tf.int32)
+        # numpy: the batch is a numpy array 
         if shift > 0:
-            pad = tf.tile(wf32[:, :, 0:1], [1, 1, shift])
-            out = tf.concat([pad, wf32[:, :, :-shift]], axis=2)
-        else:
-            s = -shift
-            pad = tf.tile(wf32[:, :, -1:], [1, 1, s])
-            out = tf.concat([wf32[:, :, s:], pad], axis=2)
-        return tf.cast(out, dtype)
+            return np.concatenate([np.repeat(wf[:, :, 0:1], shift, axis=2), wf[:, :, :-shift]], axis=2)
+        s = -shift
+        return np.concatenate([wf[:, :, s:], np.repeat(wf[:, :, -1:], s, axis=2)], axis=2)
 
     def base_pack(features, label):
         """Decode ONE raw batch (dtype casts/reshapes, scalar extras) -- shared by every fold that reads the same source files.
         Fold-specific reindex/time-shift is applied afterwards, per fold, by apply_fold_transform, which lets several folds share
         a single read+decode pass over the same data."""
-        wf  = tf.cast(features["waveform"], tf.uint16)
-        ped = tf.cast(features["pedestal"], tf.int32)
+        wf  = np.asarray(features["waveform"], dtype=np.uint16)
+        ped = np.asarray(features["pedestal"], dtype=np.int32)
 
         # with a window the chain takes fewer samples than the files hold: the whole datacube is read here, the window is cut later
-        wf  = (tf.reshape(wf, (-1, self.num_pixels, self.file_num_samples)) if window is not None else self._reshape_waveform(wf))
-        ped = tf.reshape(ped, (-1, self.num_pixels))
+        wf  = (wf.reshape(-1, self.num_pixels, self.file_num_samples) if window is not None else self._reshape_waveform(wf))
+        ped = ped.reshape(-1, self.num_pixels)
 
-        y   = tf.reshape(tf.cast(label, tf.int32), (-1,))
+        y   = np.asarray(label, dtype=np.int32).reshape(-1)
 
         extra = {
-            "event_id":   tf.reshape(tf.cast(features["event_id"], tf.int64), (-1,)),
-            "tel_id":     tf.reshape(tf.cast(features["tel_id"], tf.int32), (-1,)),
-            "file_index": tf.reshape(tf.cast(features["file_index"], tf.int32), (-1,)),
-            "n_pe":       tf.reshape(tf.cast(features["n_pe"], tf.float32), (-1,)),
+            "event_id":   np.asarray(features["event_id"], dtype=np.int64).reshape(-1),
+            "tel_id":     np.asarray(features["tel_id"], dtype=np.int32).reshape(-1),
+            "file_index": np.asarray(features["file_index"], dtype=np.int32).reshape(-1),
+            "n_pe":       np.asarray(features["n_pe"], dtype=np.float32).reshape(-1),
         }
         for key in STATS_EVENT_FLOAT_KEYS:
-            extra[key] = tf.reshape(tf.cast(features[key], tf.float32), (-1,))
+            extra[key] = np.asarray(features[key], dtype=np.float32).reshape(-1)
         return wf, ped, y, extra
 
     def apply_fold_transform(wf, ped, y, reindex, si, ni, sts, nts):
-        """One fold's own reindex + edge-hold time-shift, applied to a batch already decoded by base_pack.
+        """One fold's own reindex + edge-hold time-shift, applied to a batch already decoded by base_pack (numpy arrays).
 
         The shower transform (``si``, ``sts``) is applied to every shower row (gamma, proton, muon: label != 0), the NSB one
         (``ni``, ``nts``) to the NSB rows. The pedestal is reindexed with the waveform (the baseline rotates with the camera).
         """
-        is_shower = tf.not_equal(y, 0)
+        is_shower = y != 0
         if reindex:
-            sel = tf.where(is_shower[:, None], si[None, :], ni[None, :])  # (B, P)
-            wf  = tf.gather(wf, sel, batch_dims=1)
-            ped = tf.gather(ped, sel, batch_dims=1)
+            sel = np.where(is_shower[:, None], si[None, :], ni[None, :])  # (B, P)
+            rows = np.arange(len(y))[:, None]
+            wf  = wf[rows, sel]                                          # (B, P, S): out[b, p] = in[b, sel[b, p]]
+            ped = ped[rows, sel]
 
         # Per-class temporal shift (waveform only -- the pedestal has no time axis), see edge_hold_shift.
         if sts or nts:
             wf_s = edge_hold_shift(wf, sts)
             wf_n = edge_hold_shift(wf, nts)
-            wf = tf.where(is_shower[:, None, None], wf_s, wf_n)
+            wf = np.where(is_shower[:, None, None], wf_s, wf_n)
 
         return wf, ped
 
@@ -1464,10 +1450,71 @@ class TriggerChain:
     except Exception:
         pass
 
+    def _compiled_forward():
+        """``(predict, thresholds)`` or ``None``: one COMPILED call of the chain per batch, ``predict(inputs)`` -> numpy ``[output, score in front of each threshold]``.
+
+        The chain used to be called layer by layer for every batch and fold (an eager call, whose fixed cost per call was about 40 % of a statistics run), and the
+        score was read back from an attribute the threshold layer wrote. Here the scores are outputs of a model whose predict function is compiled once. No XLA
+        (``jit_compile=False``): the graph runs the kernels of the eager call, so the scores are the same numbers. ``None`` when the chain is not a Keras functional
+        model whose thresholds can be read this way (a test double, a hand-made model): the eager call is used then.
+        """
+        if not isinstance(self.model, keras.Model):       # an object that wraps the model and wants to be CALLED (a recorder in a test): its own call is used
+            return None
+        try:
+            last = self.model.layers[-1]
+            if threshold_layer is not None:
+                thresholds = [threshold_layer]
+            elif isinstance(last, OrMerge):
+                inputs = last.input if isinstance(last.input, (list, tuple)) else [last.input]
+                by_output = {id(layer.output): layer for layer in self.model.layers if isinstance(layer, TrainableThreshold)}
+                thresholds = [by_output.get(id(x)) for x in inputs]
+                if any(t is None for t in thresholds):
+                    thresholds = []                   # a branch that does not end with a threshold: decided on the output (as chain_fired)
+            else:
+                thresholds = []
+            output = self.model.output
+            if isinstance(output, dict):
+                output = next(iter(output.values()))
+            elif isinstance(output, (list, tuple)):
+                output = output[0]
+            forward = keras.Model(self.model.inputs, [output] + [t.input for t in thresholds])
+            forward.compile(jit_compile=False)
+            return forward.predict_on_batch, thresholds
+        except Exception as exc:
+            print(f"The chain is called eagerly (no compiled forward: {type(exc).__name__}: {exc})")
+            return None
+
+    compiled = _compiled_forward()
+
+    def _decided(threshold, score):
+        """The threshold's own comparison of ``score`` (numpy float32) with its tau: what ``TrainableThreshold.hard_decision`` computes."""
+        tau32 = np.float32(threshold.tau.numpy())
+        return score >= tau32 if threshold.comparison == "ge" else score > tau32
+
     def run_model(wf, ped):
         """The chain on a batch: ``(pre-threshold score or None, hard decision uint8)`` per event."""
+        if compiled is not None:
+            return _run_model_compiled(wf, ped)
         with CHAIN_LOCK:                                # the scores are attributes of the layers, written by this call
             return _run_model_locked(wf, ped)
+
+    def _run_model_compiled(wf, ped):
+        predict, thresholds = compiled
+        outputs = predict([wf, ped] if expects_baseline else wf)
+        outputs = outputs if isinstance(outputs, (list, tuple)) else [outputs]
+        n = len(wf)
+        scores = [np.asarray(score, dtype=np.float32).reshape(n, -1) for score in outputs[1:]]
+        if threshold_layer is not None:
+            pre_threshold_score_np = scores[0].max(axis=1)                      # the event score: the max over patches, samples and filters
+            if tau is not None:
+                return pre_threshold_score_np, _decided(threshold_layer, pre_threshold_score_np).astype(np.uint8)
+            return pre_threshold_score_np, _decided(threshold_layer, scores[0]).any(axis=1).astype(np.uint8)
+        if thresholds:                                                          # an OR chain: one of its branches' thresholds passed
+            fired = np.zeros(n, dtype=bool)
+            for threshold, score in zip(thresholds, scores):
+                fired |= _decided(threshold, score).any(axis=1)
+            return None, fired.astype(np.uint8)
+        return None, (np.asarray(outputs[0], dtype=np.float32).reshape(n, -1).max(axis=1) > 0.5).astype(np.uint8)      # no threshold: output > 0.5
 
     def _run_model_locked(wf, ped):
         inp = (wf, ped) if expects_baseline else wf
@@ -1478,10 +1525,10 @@ class TriggerChain:
             score_tensor = getattr(threshold_layer, "last_score", None)
             if score_tensor is not None:
                 score_tensor = self._collapse_scores_to_event_scores(score_tensor)
-                pre_threshold_score_np = score_tensor.numpy().astype(np.float32)
+                pre_threshold_score_np = np.asarray(keras_ops.convert_to_numpy(score_tensor)).astype(np.float32)
                 if tau is not None:
                     if hasattr(threshold_layer, "hard_decision"):
-                        trigger_ref_np = threshold_layer.hard_decision(pre_threshold_score_np).numpy().astype(np.uint8)
+                        trigger_ref_np = np.asarray(keras_ops.convert_to_numpy(threshold_layer.hard_decision(pre_threshold_score_np))).astype(np.uint8)
                     else:
                         trigger_ref_np = (pre_threshold_score_np > float(tau)).astype(np.uint8)
         if trigger_ref_np is None:
@@ -1629,8 +1676,8 @@ class TriggerChain:
                 fold_idx = writer.begin_fold(f.name, f.config, condition=f.condition, budget=f_events)
                 accum[f.name] = new_accum(f_events)
                 reindex = bool((f.shower_index != np.arange(self.num_pixels)).any() or (f.nsb_index != np.arange(self.num_pixels)).any())
-                si = tf.constant(f.shower_index, dtype=tf.int32) if reindex else None
-                ni = tf.constant(f.nsb_index, dtype=tf.int32) if reindex else None
+                si = np.asarray(f.shower_index, dtype=np.int64) if reindex else None
+                ni = np.asarray(f.nsb_index, dtype=np.int64) if reindex else None
                 fold_setup.append((f, fold_idx, reindex, si, ni, f.shower_time_shift, f.nsb_time_shift, f_events))
 
             stats_dataset = SimTelTFDataset(
@@ -1645,16 +1692,13 @@ class TriggerChain:
             file_offset = len(all_files)
             all_files.extend(stats_dataset.file_list)
             condition_idx = writer.condition_index(condition) if condition is not None else NO_CONDITION
-            ds = (stats_dataset.dataset()
-                  .map(base_pack, num_parallel_calls=tf.data.AUTOTUNE)
-                  .prefetch(tf.data.AUTOTUNE))
-
+            # numpy batches read from a background thread: the files are read while the chain scores the previous batch
             group_events = 0
-            for i_batch, (wf0, ped0, y, extra) in enumerate(iterate_batches(ds)):
-                y_np = y.numpy().astype(np.uint8)
+            for i_batch, (features, label) in enumerate(prefetch_batches(stats_dataset.numpy_batches())):
+                wf0, ped0, y, extra_np = base_pack(features, label)
+                y_np = y.astype(np.uint8)
                 group_events += len(y_np)
                 total_events += len(y_np)
-                extra_np = {key: extra[key].numpy() for key in ("event_id", "tel_id", "file_index", "n_pe", *STATS_EVENT_FLOAT_KEYS)}
 
                 # 1. which events does each fold keep? Exact per-event truncation, not per-batch: a budget can be crossed mid-batch, so
                 # keep only the events up to the position where the running total reaches it (otherwise a fold overshoots its budget
@@ -1709,7 +1753,7 @@ class TriggerChain:
                         # the window is cut (or the events are aligned on the upstream trigger) AFTER the fold's own transform, like the
                         # camera would present them; what does not pass the upstream trigger is counted but never reaches the chain
                         rows = np.flatnonzero(keep)
-                        wf_np, ped_np, y_rows = wf.numpy()[rows], ped.numpy()[rows], y_np[rows]
+                        wf_np, ped_np, y_rows = wf[rows], ped[rows], y_np[rows]
                         passed = np.zeros(len(rows), dtype=bool)
                         t_trig = np.full(len(rows), -1, dtype=np.int64)
                         start = np.full(len(rows), -1, dtype=np.int64)
@@ -1724,8 +1768,7 @@ class TriggerChain:
                         trigger_keep = np.zeros(len(rows), dtype=np.uint8)
                         if passed.any():
                             pos = np.concatenate(order)
-                            sc, trg = run_model(tf.convert_to_tensor(np.concatenate(aligned_wf)),
-                                                tf.convert_to_tensor(np.concatenate(aligned_ped)))
+                            sc, trg = run_model(np.concatenate(aligned_wf), np.concatenate(aligned_ped))
                             trigger_keep[pos] = trg
                             if sc is None:
                                 score_keep = None
@@ -1909,18 +1952,14 @@ class TriggerChain:
 
   @staticmethod
   def _collapse_scores_to_event_scores(score):
-    score = tf.cast(score, tf.float32)
-    rank = score.shape.rank
-
-    if rank is None:
-        score = tf.reshape(score, (tf.shape(score)[0], -1))
-        return tf.reduce_max(score, axis=1)
+    score = keras_ops.cast(score, "float32")
+    rank = len(score.shape)
 
     if rank == 1:
-        return tf.reshape(score, (-1,))
+        return keras_ops.reshape(score, (-1,))
 
     axes = tuple(range(1, rank))
-    return tf.reshape(tf.reduce_max(score, axis=axes), (-1,))
+    return keras_ops.reshape(keras_ops.max(score, axis=axes), (-1,))
 
   def _pick_tau_from_empirical_scores(self, scores, desired_fraction, comparison="gt"):
     # Shared with StatPlotter (single implementation): see
@@ -1984,24 +2023,23 @@ class TriggerChain:
         print("Threshold tuning model expects 1 input; using waveform only (ignoring pedestal).")
 
     def pack(features, label):
-        wf  = tf.cast(features["waveform"], tf.uint16)
-        ped = tf.cast(features["pedestal"], tf.int32)
+        """One numpy batch of the reader as the model's inputs, the labels and the event features."""
+        wf  = self._reshape_waveform(np.asarray(features["waveform"], dtype=np.uint16))
+        ped = np.asarray(features["pedestal"], dtype=np.int32).reshape(-1, self.num_pixels)
 
-        wf  = self._reshape_waveform(wf)
-        ped = tf.reshape(ped, (-1, self.num_pixels))
-
-        y   = tf.reshape(tf.cast(label, tf.int32), (-1,))
+        y   = np.asarray(label, dtype=np.int32).reshape(-1)
 
         extra = {
-            "event_id": tf.reshape(tf.cast(features["event_id"], tf.int64), (-1,)),
-            "n_pe":     tf.reshape(tf.cast(features["n_pe"], tf.float32), (-1,)),
-            "energy":   tf.reshape(tf.cast(features["energy"], tf.float32), (-1,)),
+            "event_id": np.asarray(features["event_id"], dtype=np.int64).reshape(-1),
+            "n_pe":     np.asarray(features["n_pe"], dtype=np.float32).reshape(-1),
+            "energy":   np.asarray(features["energy"], dtype=np.float32).reshape(-1),
         }
         if expects_baseline:
             return (wf, ped), y, extra
         return wf, y, extra
-    
-    dataset_nsb = stats_dataset_nsb.dataset().map(pack, num_parallel_calls=tf.data.AUTOTUNE).prefetch(tf.data.AUTOTUNE)
+
+    # numpy batches read from a background thread
+    dataset_nsb = (pack(features, label) for features, label in prefetch_batches(stats_dataset_nsb.numpy_batches()))
     # Estimate the pre-threshold score distribution on NSB events and
     # set tau so that P(score>tau) ~= target_rate_hz * window_size.
     print(f"Adjusting trainable threshold to achieve target NSB rate of {target_rate_hz} Hz (tolerance {tolerance_hz}%)...")
@@ -2017,7 +2055,7 @@ class TriggerChain:
         print("No TrainableThreshold layer found; cannot auto-adjust threshold.")
     else:
         # Model that outputs the score right before the threshold
-        pre_threshold_model = tf.keras.Model(
+        pre_threshold_model = keras.Model(
             inputs=self.model.inputs,
             outputs=threshold_layer.input
         )
@@ -2030,17 +2068,17 @@ class TriggerChain:
         nsb_scores = []
         nsb_seen = 0
 
-        for i_batch, (inp, y, extra) in enumerate(iterate_batches(dataset_nsb)):
+        for i_batch, (inp, y, extra) in enumerate(dataset_nsb):
             # Forward pass until just before the threshold layer
             x = pre_threshold_model(inp, training=False)
             x = self._collapse_scores_to_event_scores(x)
 
             # Keep only NSB events (label=0)
-            nsb_mask = y.numpy().astype(np.uint8) == 0
+            nsb_mask = y.astype(np.uint8) == 0
             if np.sum(nsb_mask) == 0:
                 continue
 
-            x_nsb = x.numpy()[nsb_mask]
+            x_nsb = np.asarray(keras_ops.convert_to_numpy(x))[nsb_mask]
 
             nsb_scores.append(x_nsb.astype(np.float32))
             nsb_seen += x_nsb.shape[0]
@@ -2148,29 +2186,30 @@ class TriggerChain:
         pass
 
     def pack(features, label):
-        wf = self._reshape_waveform(tf.cast(features["waveform"], tf.uint16))
-        ped = tf.reshape(tf.cast(features["pedestal"], tf.int32), (-1, self.num_pixels))
-        y = tf.reshape(tf.cast(label, tf.int32), (-1,))
+        wf = self._reshape_waveform(np.asarray(features["waveform"], dtype=np.uint16))
+        ped = np.asarray(features["pedestal"], dtype=np.int32).reshape(-1, self.num_pixels)
+        y = np.asarray(label, dtype=np.int32).reshape(-1)
         if expects_baseline:
             return (wf, ped), y
         return wf, y
 
-    ds = ds_src.dataset().map(pack, num_parallel_calls=tf.data.AUTOTUNE).prefetch(tf.data.AUTOTUNE)
+    # numpy batches read from a background thread
+    ds = (pack(features, label) for features, label in prefetch_batches(ds_src.numpy_batches()))
 
     # One model -> the list of per-branch pre-threshold scores.
-    branch_score_model = tf.keras.Model(
+    branch_score_model = keras.Model(
         inputs=self.model.inputs,
         outputs=[tl.input for tl in threshold_layers],
     )
 
     nsb_rows, gamma_rows = [], []
     nsb_seen = 0
-    for inp, y in iterate_batches(ds):
+    for inp, y in ds:
         outs = branch_score_model(inp, training=False)
         # Collapse each branch's output to one score per event, stack to (B, n_branches).
-        cols = [self._collapse_scores_to_event_scores(o).numpy().astype(np.float32) for o in outs]
+        cols = [np.asarray(keras_ops.convert_to_numpy(self._collapse_scores_to_event_scores(o))).astype(np.float32) for o in outs]
         scores = np.stack(cols, axis=1)
-        y_np = y.numpy().astype(np.uint8).reshape(-1)
+        y_np = y.astype(np.uint8).reshape(-1)
         nsb_rows.append(scores[y_np == 0])
         gamma_rows.append(scores[y_np == 1])
         nsb_seen += int(np.sum(y_np == 0))
@@ -2529,7 +2568,7 @@ class TriggerChain:
     #         wf_out = stage.execute(wf, baseline=pedestal_per_sample_list_telescope[i])
     #         wf_list_next.append(wf_out)
     #     wf_list_result.append(wf_list_next)
-    # new version using tensorflow model prediction
+    # new version using the model prediction
     # prepare input tensors
 
     def _pedestal_to_baseline(pedestal, n_pixels, n_samples):
@@ -2643,17 +2682,17 @@ class TriggerChain:
         for i, wf in enumerate(wf_list_result[-1]):
             # prepare input tensors
             print(f"Processing stage: {layer.stage_type()} for telescope {i+1}")
-            wf_input = tf.convert_to_tensor(wf[np.newaxis, :, :])  # add batch dimension, keep intermediate dtype
+            wf_input = keras_ops.convert_to_tensor(wf[np.newaxis, :, :])  # add batch dimension, keep intermediate dtype
             if isinstance(layer, FADC):
                 ped = None
                 if pedestal_per_sample_list_telescope is not None and i < len(pedestal_per_sample_list_telescope):
                     ped = pedestal_per_sample_list_telescope[i]
                 baseline = _pedestal_to_baseline(ped, wf.shape[0], wf.shape[1])
-                pedestal_input = tf.convert_to_tensor(baseline[np.newaxis, :], dtype=tf.int32) # add batch dimension
+                pedestal_input = keras_ops.convert_to_tensor(baseline[np.newaxis, :], dtype="int32") # add batch dimension
                 wf_out = layer([wf_input, pedestal_input], training=False)
             else:
                 wf_out = layer(wf_input, training=False)
-            wf_out_np = wf_out.numpy()[0] # remove batch dimension
+            wf_out_np = keras_ops.convert_to_numpy(wf_out)[0] # remove batch dimension
             # if the output has a last dimension of 1, remove it
             if wf_out_np.ndim == 3 and wf_out_np.shape[2] == 1:
                 wf_out_np = wf_out_np[:, :, 0]

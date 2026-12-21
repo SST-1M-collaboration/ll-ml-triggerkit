@@ -7,6 +7,15 @@ os.environ.setdefault("MPLBACKEND", "Agg")
 import sys
 sys.path.insert(0, os.path.dirname(__file__))   # tests/synthetic.py
 
+# TRIGGERKIT_NO_TENSORFLOW=1: run the suite as where TensorFlow is not installed ("import tensorflow" fails), under the backend KERAS_BACKEND names.
+if os.environ.get("TRIGGERKIT_NO_TENSORFLOW") == "1":
+    sys.modules["tensorflow"] = None
+# JAX computes in 32 bits unless told otherwise, and the fixed-point arithmetic of triggerkit needs 64-bit registers (it refuses to run without them).
+if os.environ.get("KERAS_BACKEND") == "jax":
+    import jax
+
+    jax.config.update("jax_enable_x64", True)
+
 
 import numpy as np
 import pytest

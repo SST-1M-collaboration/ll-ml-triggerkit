@@ -4,6 +4,7 @@ import sys
 
 import numpy as np
 import pytest
+import keras
 
 
 def test_the_pedestal_bit_is_sst1mpipe_s_internal_trigger():

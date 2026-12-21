@@ -5,8 +5,8 @@ multi-filter, plus the differentiable soft-OR that lets several branches train
 jointly.
 """
 
-import tensorflow as tf
-from tensorflow import keras
+import keras
+from keras import ops
 
 
 def _weighted_pairwise(y_true, y_pred, sharpness):
@@ -22,18 +22,36 @@ def _weighted_pairwise(y_true, y_pred, sharpness):
     """
     from triggerkit.training.npe_weighting import LABEL, N_CHANNELS, NEG_WEIGHT, POS_WEIGHT
 
-    y_pred = tf.cast(y_pred, tf.float32)
-    if y_pred.shape.rank == 1:
+    y_pred = ops.cast(y_pred, "float32")
+    if len(y_pred.shape) == 1:
         y_pred = y_pred[:, None]
-    elif y_pred.shape.rank == 3:
-        y_pred = tf.reshape(y_pred, [-1, y_pred.shape[-1]])
-    channels = tf.reshape(tf.cast(y_true, tf.float32), [-1, N_CHANNELS])
+    elif len(y_pred.shape) == 3:
+        y_pred = ops.reshape(y_pred, [-1, y_pred.shape[-1]])
+    channels = ops.reshape(ops.cast(y_true, "float32"), [-1, N_CHANNELS])
     pos, neg = channels[:, POS_WEIGHT], channels[:, NEG_WEIGHT]
-    n_pairs = tf.reduce_sum(channels[:, LABEL]) * tf.reduce_sum(neg)
-    pair_weight = pos[:, None] * neg[None, :] * (1.0 - tf.eye(tf.shape(pos)[0]))  # (B, B), no sample against itself
+    n_pairs = ops.sum(channels[:, LABEL]) * ops.sum(neg)
+    pair_weight = pos[:, None] * neg[None, :] * (1.0 - ops.eye(ops.shape(pos)[0]))  # (B, B), no sample against itself
     diff = y_pred[:, None, :] - y_pred[None, :, :]                                # (B, B, F)
-    per_col = tf.reduce_sum(pair_weight[:, :, None] * tf.nn.softplus(-sharpness * diff), axis=[0, 1])
-    return tf.where(n_pairs > 0.0, tf.reduce_sum(per_col) / tf.maximum(n_pairs, 1e-12), 0.0)
+    terms = ops.softplus(-sharpness * diff)
+    # a pair of weight 0 is not read (an infinite score against itself gives inf - inf, and NaN * 0 would be NaN)
+    per_col = ops.sum(pair_weight[:, :, None] * ops.where(pair_weight[:, :, None] > 0.0, terms, ops.zeros_like(terms)), axis=(0, 1))
+    return ops.where(n_pairs > 0.0, ops.sum(per_col) / ops.maximum(n_pairs, 1e-12), 0.0)
+
+
+def _pairwise(y_true, y_pred, sharpness):
+    """Unweighted pairwise-AUC loss of scores ``(B, F)`` and 0/1 labels ``(B,)``: per column, the mean of ``softplus(-s * (score_i - score_j))`` over the
+    (positive i, negative j) pairs; the columns are summed. 0 when the batch has no positive or no negative.
+
+    Every pair of the batch is computed and the ones that are not (positive, negative) get a weight 0: no array whose size depends on the labels, so the loss
+    compiles under every backend (JAX cannot compile a ``boolean_mask``). The value is the one of the mean over the extracted pairs, up to the order of the sums.
+    """
+    y_true = ops.cast(y_true, "float32")
+    pos, neg = ops.cast(y_true > 0.5, "float32"), ops.cast(y_true < 0.5, "float32")
+    n_pairs = ops.sum(pos) * ops.sum(neg)
+    diff = y_pred[:, None, :] - y_pred[None, :, :]                                # (B, B, F)
+    pair, terms = (pos[:, None] * neg[None, :])[:, :, None], ops.softplus(-sharpness * diff)
+    per_col = ops.sum(ops.where(pair > 0.0, terms, ops.zeros_like(terms)), axis=(0, 1))     # a pair that is not (positive, negative) is not read
+    return ops.where(n_pairs > 0.0, ops.sum(per_col) / ops.maximum(n_pairs, 1.0), 0.0)
 
 
 class _NoSampleWeight:
@@ -47,7 +65,7 @@ class _NoSampleWeight:
 
 
 @keras.utils.register_keras_serializable(package="triggerkit")
-class PairwiseAUCLoss(_NoSampleWeight, tf.keras.losses.Loss):
+class PairwiseAUCLoss(_NoSampleWeight, keras.losses.Loss):
     """Serializable form of the pairwise-AUC loss.
 
     A closure returned by a factory cannot be saved: Keras stores the *name*
@@ -73,22 +91,7 @@ class PairwiseAUCLoss(_NoSampleWeight, tf.keras.losses.Loss):
         s = self.sharpness
         if self.weighted:
             return _weighted_pairwise(y_true, y_pred, s)
-        y_true = tf.cast(tf.reshape(y_true, [-1]), tf.float32)
-        y_pred = tf.cast(tf.reshape(y_pred, [-1]), tf.float32)
-        pos = tf.boolean_mask(y_pred, y_true > 0.5)
-        neg = tf.boolean_mask(y_pred, y_true < 0.5)
-        n_pos = tf.size(pos)
-        n_neg = tf.size(neg)
-
-        def _pairwise():
-            diff = pos[:, None] - neg[None, :]
-            return tf.reduce_mean(tf.nn.softplus(-s * diff))
-
-        return tf.cond(
-            tf.logical_and(n_pos > 0, n_neg > 0),
-            _pairwise,
-            lambda: tf.constant(0.0, dtype=tf.float32),
-        )
+        return _pairwise(ops.reshape(y_true, (-1,)), ops.reshape(ops.cast(y_pred, "float32"), (-1, 1)), s)
 
     def get_config(self):
         cfg = super().get_config()
@@ -97,7 +100,7 @@ class PairwiseAUCLoss(_NoSampleWeight, tf.keras.losses.Loss):
 
 
 @keras.utils.register_keras_serializable(package="triggerkit")
-class PairwiseAUCLossMulti(_NoSampleWeight, tf.keras.losses.Loss):
+class PairwiseAUCLossMulti(_NoSampleWeight, keras.losses.Loss):
     """Serializable multi-filter pairwise-AUC loss. See ``PairwiseAUCLoss`` (``weighted`` included)."""
 
     def __init__(self, sharpness=1.0, name="pairwise_auc_multi", reduction="sum", weighted=False, **kwargs):
@@ -107,29 +110,14 @@ class PairwiseAUCLossMulti(_NoSampleWeight, tf.keras.losses.Loss):
 
     def call(self, y_true, y_pred):
         s = self.sharpness
-        y_pred = tf.cast(y_pred, tf.float32)
-        if y_pred.shape.rank == 1:
+        y_pred = ops.cast(y_pred, "float32")
+        if len(y_pred.shape) == 1:
             y_pred = y_pred[:, None]
-        elif y_pred.shape.rank == 3:      # (B, boards, F) with (B, boards) labels: one sample per board
-            y_pred = tf.reshape(y_pred, [-1, y_pred.shape[-1]])
+        elif len(y_pred.shape) == 3:      # (B, boards, F) with (B, boards) labels: one sample per board
+            y_pred = ops.reshape(y_pred, [-1, y_pred.shape[-1]])
         if self.weighted:
             return _weighted_pairwise(y_true, y_pred, s)
-        y_true = tf.cast(tf.reshape(y_true, [-1]), tf.float32)
-        pos = tf.boolean_mask(y_pred, y_true > 0.5)
-        neg = tf.boolean_mask(y_pred, y_true < 0.5)
-        n_pos = tf.shape(pos)[0]
-        n_neg = tf.shape(neg)[0]
-
-        def _pairwise():
-            diff = pos[:, None, :] - neg[None, :, :]
-            per_col = tf.reduce_mean(tf.nn.softplus(-s * diff), axis=[0, 1])
-            return tf.reduce_sum(per_col)
-
-        return tf.cond(
-            tf.logical_and(n_pos > 0, n_neg > 0),
-            _pairwise,
-            lambda: tf.constant(0.0, dtype=tf.float32),
-        )
+        return _pairwise(ops.reshape(y_true, (-1,)), y_pred, s)
 
     def get_config(self):
         cfg = super().get_config()
@@ -138,7 +126,7 @@ class PairwiseAUCLossMulti(_NoSampleWeight, tf.keras.losses.Loss):
 
 
 @keras.utils.register_keras_serializable(package="triggerkit")
-class SoftOr(tf.keras.layers.Layer):
+class SoftOr(keras.layers.Layer):
     """Probabilistic OR of several branches' pre-threshold scores.
 
     Replaces a ``Lambda`` wrapping a closure: Keras refuses to deserialize a
@@ -154,10 +142,10 @@ class SoftOr(tf.keras.layers.Layer):
     def call(self, scores):
         not_fired = None
         for s, tau, temp in zip(scores, self.taus, self.temps):
-            s = tf.cast(s, tf.float32)
-            if s.shape.rank == 1:
+            s = ops.cast(s, "float32")
+            if len(s.shape) == 1:
                 s = s[:, None]
-            p = tf.sigmoid((s - tau) * temp)
+            p = ops.sigmoid((s - tau) * temp)
             term = 1.0 - p
             not_fired = term if not_fired is None else not_fired * term
         return 1.0 - not_fired
@@ -240,27 +228,27 @@ def collapse_to_image(y_pred):
     ``(B, N, T, C)`` -> sum over T, then over C; ``(B, N, T)`` -> sum over T;
     ``(B, N)`` is already an image; anything else is flattened per sample.
     """
-    y_pred = tf.cast(y_pred, tf.float32)
-    rank = y_pred.shape.rank
+    y_pred = ops.cast(y_pred, "float32")
+    rank = len(y_pred.shape)
     if rank == 4:
-        img = tf.reduce_sum(y_pred, axis=2)                    # (B, N, C)
-        return tf.squeeze(img, axis=-1) if img.shape[-1] == 1 else tf.reduce_sum(img, axis=-1)
+        img = ops.sum(y_pred, axis=2)                    # (B, N, C)
+        return ops.squeeze(img, axis=-1) if img.shape[-1] == 1 else ops.sum(img, axis=-1)
     if rank == 3:
-        return tf.reduce_sum(y_pred, axis=2)                   # (B, N)
+        return ops.sum(y_pred, axis=2)                   # (B, N)
     if rank == 2:
         return y_pred
-    return tf.reshape(y_pred, (tf.shape(y_pred)[0], -1))
+    return ops.reshape(y_pred, (ops.shape(y_pred)[0], -1))
 
 
 def _per_sample_reconstruction_mse(y_true, y_pred):
-    y_true = tf.cast(y_true, tf.float32)
-    if y_true.shape.rank > 2:
-        y_true = tf.reshape(y_true, (tf.shape(y_true)[0], -1))
-    return tf.reduce_mean(tf.square(y_true - collapse_to_image(y_pred)), axis=-1)
+    y_true = ops.cast(y_true, "float32")
+    if len(y_true.shape) > 2:
+        y_true = ops.reshape(y_true, (ops.shape(y_true)[0], -1))
+    return ops.mean(ops.square(y_true - collapse_to_image(y_pred)), axis=-1)
 
 
 @keras.utils.register_keras_serializable(package="triggerkit")
-class ReconstructionMSE(tf.keras.losses.Loss):
+class ReconstructionMSE(keras.losses.Loss):
     """Per-sample MSE between the true image and the time-summed chain output.
 
     A registered class (not a closure inside ``compile_chain_autoencoder``), so a
@@ -275,7 +263,7 @@ class ReconstructionMSE(tf.keras.losses.Loss):
 
 
 @keras.utils.register_keras_serializable(package="triggerkit")
-class ReconstructionMSEMetric(tf.keras.metrics.Mean):
+class ReconstructionMSEMetric(keras.metrics.Mean):
     """Running mean of :class:`ReconstructionMSE` (the autoencoder's monitored metric)."""
 
     def __init__(self, name="recon_mse_metric", **kwargs):

@@ -45,8 +45,7 @@ import argparse
 import glob
 
 import numpy as np
-import tensorflow as tf
-from tensorflow import keras
+import keras
 import keras_hexagdly as hgly
 
 from triggerkit.data import TriggerDataset
@@ -133,13 +132,13 @@ def compile_model(model, lr):
 def pack(features, label):
     """((waveform, pedestal), {trigger: class, mask: pixels with light}) for ``model.fit``.
     ``label`` is ``(B,)`` (full camera) or ``(B, 3)`` (``split="board"``)."""
-    tf.debugging.assert_equal(tf.shape(features["waveform"])[-1], N_SAMPLES,
-                              message=f"this model takes {N_SAMPLES}-sample files (see the module docstring); these files have another length")
-    wf = tf.reshape(tf.cast(features["waveform"], tf.uint16), (-1, N_PATCHES, N_SAMPLES))
-    ped = tf.reshape(tf.cast(features["pedestal"], tf.int32), (-1, N_PATCHES))
-    mask = tf.cast(features["true_image"] >= MASK_MIN_PE, tf.float32)
-    return (wf, ped), {"trigger": tf.cast(tf.reshape(label, (tf.shape(label)[0], -1)), tf.float32),
-                          "mask": mask}
+    if features["waveform"].shape[-1] != N_SAMPLES:
+        raise ValueError(f"this model takes {N_SAMPLES}-sample files (see the module docstring); these files have {features['waveform'].shape[-1]} samples")
+    wf = features["waveform"].astype(np.uint16).reshape(-1, N_PATCHES, N_SAMPLES)             # numpy batches
+    ped = features["pedestal"].astype(np.int32).reshape(-1, N_PATCHES)
+    mask = (features["true_image"] >= MASK_MIN_PE).astype(np.float32)
+    return (wf, ped), {"trigger": np.asarray(label, dtype=np.float32).reshape(len(label), -1),
+                       "mask": mask}
 
 
 def efficiency_at_nsb_fraction(model, ds, alpha=0.01):
@@ -147,7 +146,7 @@ def efficiency_at_nsb_fraction(model, ds, alpha=0.01):
     max of the trigger logits (over the boards). A gamma counts when at least one of its boards is
     positive, so gammas with fewer than ``BOARD_N_PE_MIN`` p.e. on every board are left out."""
     logits = model.predict(ds.map(lambda x, y: (x,)), verbose=0)["trigger"].max(axis=1)   # (x,): keras would read a (wf, ped) pair as (x, y)
-    labels = np.concatenate([y["trigger"].numpy().max(axis=1) for _, y in ds])
+    labels = np.concatenate([y["trigger"].max(axis=1) for _, y in ds])
     cut = np.quantile(logits[labels == 0], 1 - alpha)
     return float((logits[labels == 1] > cut).mean()), float(cut)
 
@@ -194,9 +193,9 @@ def main():
         max_gamma_samples_train=args.max_gamma, max_gamma_samples_val=args.max_gamma // 4,
         max_nsb_samples_train=args.max_nsb, max_nsb_samples_val=args.max_nsb // 4,
         load_ram=not args.no_ram, seed=args.seed)
-    train_ds, val_ds = ds.train_val_datasets()
-    train_ds = train_ds.map(pack, num_parallel_calls=tf.data.AUTOTUNE)
-    val_ds = val_ds.map(pack, num_parallel_calls=tf.data.AUTOTUNE) if val_ds is not None else None
+    train_ds, val_ds = ds.train_val_datasets()             # numpy batches (keras.utils.PyDataset), under any Keras backend
+    train_ds = train_ds.map(pack)
+    val_ds = val_ds.map(pack) if val_ds is not None else None
 
     model.fit(train_ds, validation_data=val_ds, epochs=args.epochs, verbose=2)
 

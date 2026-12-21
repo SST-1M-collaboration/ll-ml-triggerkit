@@ -20,7 +20,8 @@ A sample is described by four numbers, the "channels" (last axis, size 4): ``[la
   that a batch with few gammas in the range gives a small loss;
 * metrics: ``zone_labels(channels)`` / ``PerFilterPairwiseAUCMetric(zone=True)`` / ``ExactMetrics`` count the zone only.
 """
-import tensorflow as tf
+import numpy as np
+from keras import ops
 
 LABEL, POS_WEIGHT, NEG_WEIGHT, IN_ZONE = 0, 1, 2, 3
 N_CHANNELS = 4
@@ -75,29 +76,29 @@ class NpeWeighting:
 
     def weight(self, n_pe):
         """w(n_pe) in [0, 1] (float32 tensor, same shape as ``n_pe``)."""
-        n_pe = tf.cast(n_pe, tf.float32)
+        n_pe = ops.cast(n_pe, "float32")
         if callable(self.shape):
-            w = tf.cast(self.shape(n_pe), tf.float32)
-            return tf.clip_by_value(tf.where(tf.math.is_nan(w), 0.0, w), 0.0, 1.0)             # a NaN weight of the callable is no weight, not a NaN loss
+            w = ops.cast(self.shape(n_pe), "float32")
+            return ops.clip(ops.where(ops.isnan(w), 0.0, w), 0.0, 1.0)             # a NaN weight of the callable is no weight, not a NaN loss
         if self.shape == "hard":
-            return tf.cast(n_pe >= self.n_high, tf.float32)
-        return tf.clip_by_value((n_pe - self.n_low) / (self.n_high - self.n_low), 0.0, 1.0)
+            return ops.cast(n_pe >= self.n_high, "float32")
+        return ops.clip((n_pe - self.n_low) / (self.n_high - self.n_low), 0.0, 1.0)
 
     def channels(self, label, n_pe):
         """``(..., 4)`` float32 = ``[label, positive weight, negative weight, in zone]`` for a label (1 = gamma, 0 = NSB) and its n_pe.
 
         ``label`` and ``n_pe`` have the same shape (an event: ``(B,)``; one value per board: ``(B, 3)``).
         """
-        gamma = tf.cast(tf.reshape(tf.cast(label, tf.float32), tf.shape(n_pe)) > 0.5, tf.float32)
+        gamma = ops.cast(ops.reshape(ops.cast(label, "float32"), ops.shape(n_pe)) > 0.5, "float32")
         # an unknown n_pe (NaN) weighs 0, and never turns the weights of an NSB event (0 * NaN) into NaN
-        w = tf.where(tf.math.is_nan(tf.cast(n_pe, tf.float32)), 0.0, self.weight(n_pe))
-        pos = tf.where(gamma > 0.5, w, 0.0)
+        w = ops.where(ops.isnan(ops.cast(n_pe, "float32")), 0.0, self.weight(n_pe))
+        pos = ops.where(gamma > 0.5, w, 0.0)
         below = (1.0 - w) if self.below == "negative" else 0.0
-        neg = tf.where(gamma > 0.5, tf.where(tf.math.is_nan(tf.cast(n_pe, tf.float32)), 0.0, below), 1.0)          # an unknown n_pe is no negative either
-        in_zone = gamma * tf.cast(tf.cast(n_pe, tf.float32) >= self.n_cut, tf.float32)
+        neg = ops.where(gamma > 0.5, ops.where(ops.isnan(ops.cast(n_pe, "float32")), 0.0, below), 1.0)          # an unknown n_pe is no negative either
+        in_zone = gamma * ops.cast(ops.cast(n_pe, "float32") >= self.n_cut, "float32")
         if self.n_max is not None:
-            in_zone *= tf.cast(tf.cast(n_pe, tf.float32) <= self.n_max, tf.float32)
-        return tf.stack([gamma, pos, neg, in_zone], axis=-1)
+            in_zone *= ops.cast(ops.cast(n_pe, "float32") <= self.n_max, "float32")
+        return ops.stack([gamma, pos, neg, in_zone], axis=-1)
 
 
 def bce_target_and_weight(channels):
@@ -107,7 +108,9 @@ def bce_target_and_weight(channels):
     """
     pos, neg = channels[..., POS_WEIGHT], channels[..., NEG_WEIGHT]
     weight = pos + neg
-    target = tf.math.divide_no_nan(pos, weight)
+    if isinstance(channels, np.ndarray):                 # a numpy batch (a ``pack`` function of the data loader): numpy out
+        return np.divide(pos, weight, out=np.zeros_like(pos), where=weight != 0), weight
+    target = ops.divide_no_nan(pos, weight)
     return target, weight
 
 

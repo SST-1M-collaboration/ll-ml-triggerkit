@@ -146,7 +146,7 @@ Noise-free gammas tuned "low" (``...NSBno.simtel.gz``) on the pedestal events of
                             percent_validation=0.2, split_nsb=True,       # gamma FILES and noise FILES split 80 / 20 (at least 5 noise files)
                             window=Fixed(17, 16),                         # samples 17..32: 16 samples around target_sample
                             nsb_roll=False, load_ram=False)
-   train_ds, val_ds = dataset.train_val_datasets()                        # tf.data
+   train_ds, val_ds = dataset.train_val_datasets()                        # numpy batches
    for features, label in train_ds.take(1):
        features["waveform"]       # (64, 1, 432, 16) uint16; label 1: a gamma merged on a real pedestal event, label 0: a real pedestal event alone
 

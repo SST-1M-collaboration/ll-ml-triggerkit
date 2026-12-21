@@ -3,6 +3,7 @@ import os
 
 import numpy as np
 import pytest
+from keras import ops
 
 from synthetic import N_PIX, write_ctapipe_h5
 from triggerkit.Statistics.H5StatsWriter import H5StatsWriter
@@ -75,12 +76,11 @@ def pipeline_files(tmp_path_factory):
 def collect(ds):
     out = []
     for features, label in ds:
-        out.append((features["event_id"].numpy(), features["waveform"].numpy(), label.numpy()))
+        out.append((np.asarray(features["event_id"]), np.asarray(features["waveform"]), np.asarray(label)))
     return out
 
 
 def test_a_glob_string_gives_the_same_files_as_the_list(pipeline_files):
-    tf = pytest.importorskip("tensorflow")
     from triggerkit.data import TriggerDataset
     gamma, nsb = pipeline_files
     pattern = os.path.join(os.path.dirname(gamma[0]), "g*.h5")
@@ -92,7 +92,6 @@ def test_a_glob_string_gives_the_same_files_as_the_list(pipeline_files):
 
 
 def test_two_datasets_with_the_same_seed_give_the_same_gamma_rotations(pipeline_files):
-    pytest.importorskip("tensorflow")
     from triggerkit.data import TriggerDataset
     gamma, nsb = pipeline_files
 
@@ -109,7 +108,6 @@ def test_two_datasets_with_the_same_seed_give_the_same_gamma_rotations(pipeline_
 
 @pytest.mark.parametrize("load_ram", [True, False])
 def test_every_pass_of_the_validation_is_the_same_events_with_the_same_rolls(pipeline_files, load_ram):
-    pytest.importorskip("tensorflow")
     from triggerkit.data import TriggerDataset
     gamma, nsb = pipeline_files
     ds = TriggerDataset(gamma, nsb, batch_size=4, tel_id_only=1, percent_validation=0.5, load_ram=load_ram, nsb_roll=True,
@@ -123,7 +121,6 @@ def test_every_pass_of_the_validation_is_the_same_events_with_the_same_rolls(pip
 
 # ------------------------------------------------------------------------------------------------------------------------------ the losses and the metrics
 def test_the_exact_metrics_survive_a_nan_score():
-    pytest.importorskip("tensorflow")
     from triggerkit.training.exact_metrics import ExactMetrics
     scores = np.array([3.0, 2.0, np.nan, 1.0, 0.0, -1.0])
     labels = np.array([1, 1, 1, 0, 0, 0])
@@ -132,13 +129,12 @@ def test_the_exact_metrics_survive_a_nan_score():
 
 
 def test_a_pairwise_loss_refuses_a_sample_weight():
-    tf = pytest.importorskip("tensorflow")
     from triggerkit.training.losses import PairwiseAUCLoss, PairwiseAUCLossMulti
-    y, p = tf.constant([1.0, 1.0, 0.0, 0.0]), tf.constant([2.0, 1.0, 0.0, -1.0])
+    y, p = ops.convert_to_tensor([1.0, 1.0, 0.0, 0.0]), ops.convert_to_tensor([2.0, 1.0, 0.0, -1.0])
     for loss in (PairwiseAUCLoss(), PairwiseAUCLossMulti()):
         assert np.isfinite(float(loss(y, p if isinstance(loss, PairwiseAUCLoss) else p[:, None])))
         with pytest.raises(ValueError, match="sample_weight"):
-            loss(y, p, sample_weight=tf.ones(4))
+            loss(y, p, sample_weight=ops.ones(4))
 
 
 # ------------------------------------------------------------------------------------------------------------------------------ the command line

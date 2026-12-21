@@ -26,7 +26,7 @@ Without a file name use the *Open simtel file...* button. The events are indexed
 * **Export**: PNG of the camera tab, mp4 of the camera view, cinematic 3D mp4 (needs ``ffmpeg``).
 
 The offline R0alpha / patch7 / TDSCAN use the deployed chain (the FADC and the stages of ``triggerkit.camera``, the deployed power-of-2 ring
-weights): the TDSCAN score equals the TensorFlow chain's and reproduces the FPGA decisions on recorded real traces. The true signal is a
+weights): the TDSCAN score equals the Keras chain's and reproduces the FPGA decisions on recorded real traces. The true signal is a
 statistical equivalent of a noise-free sim_telarray run, checked on bright showers only.
 
 The sim_telarray configuration files named in a file (pulse shape, single-p.e. spectrum) are looked for in ``src/triggerkit/camera/data/`` and

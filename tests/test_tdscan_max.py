@@ -1,8 +1,9 @@
 """TDSCAN-max: ``TDSCAN(neighbor_reduce="max")`` takes, per time tap, the MAX of the patches of each ring instead of their sum."""
 import numpy as np
+from keras import ops
 import pytest
+from backend_tools import weight_gradients
 
-tf = pytest.importorskip("tensorflow")
 from ctapipe.instrument import CameraGeometry
 
 from triggerkit.Stages.TDSCAN import TDSCAN, getTDSCANNeighbors
@@ -34,8 +35,8 @@ def codes(seed=1, b=2, t=6, low=0):
 
 def brute_force(layer, x, reduce):
     """The definition, with python loops and nothing of the layer but its neighbour table, ring mask and weights."""
-    w = layer.kernel_rings.numpy()[:, :, 0, 0, :]                     # (L, R, O)
-    neigh, mask = layer.neigh_idx.numpy(), layer.list_kernel_mask
+    w = ops.convert_to_numpy(layer.kernel_rings)[:, :, 0, 0, :]                     # (L, R, O)
+    neigh, mask = np.asarray(layer.neigh_idx), layer.list_kernel_mask
     b, n, t = x.shape
     out = np.zeros((b, n, t, w.shape[-1]))
     for p in range(n):
@@ -55,7 +56,7 @@ def test_max_is_the_max_of_each_ring_per_tap(digicam_like, eps_xy, eps_t):
     set_weights(layer)
     x = codes(low=-5)                                                 # negative values too: a missing neighbour (pad 1.0) can then win
     expected = brute_force(layer, x, "max")
-    np.testing.assert_allclose(layer(x).numpy(), expected, rtol=1e-5, atol=1e-4)
+    np.testing.assert_allclose(ops.convert_to_numpy(layer(x)), expected, rtol=1e-5, atol=1e-4)
     np.testing.assert_allclose(layer.call_numpy(x), expected, rtol=1e-5, atol=1e-4)
     assert layer.num_rings == eps_xy + 1
 
@@ -65,7 +66,7 @@ def test_sum_is_unchanged_by_the_new_parameter(digicam_like):
     assert layer.neighbor_reduce == "sum"
     set_weights(layer)
     x = codes()
-    np.testing.assert_allclose(layer(x).numpy(), brute_force(layer, x, "sum"), rtol=1e-5, atol=1e-4)
+    np.testing.assert_allclose(ops.convert_to_numpy(layer(x)), brute_force(layer, x, "sum"), rtol=1e-5, atol=1e-4)
     assert layer.stage_name().startswith("tdscan11h") and "neighbor_reduce" not in layer.get_params()
 
 
@@ -73,7 +74,7 @@ def test_the_drawing(digicam_like):
     """The example of the design sketch: centre 9 / 42 / 10 at t-1, t, t+1, the neighbours 7 10 12 13 14 plus 30 / 15 / 23:
     score = (9 w0 + 30 w1) + (42 w0 + 15 w1) + (10 w0 + 23 w1), with here one (w0, w1) per tap."""
     layer = make_layer(digicam_like, filters=1, t=3, neighbor_reduce="max")
-    neigh, mask = layer.neigh_idx.numpy(), layer.list_kernel_mask
+    neigh, mask = np.asarray(layer.neigh_idx), layer.list_kernel_mask
     patch = next(p for p in range(N) if (neigh[p] >= 0).all())       # a patch with its 6 neighbours
     ring1 = [neigh[patch, k] for k in range(layer.K) if mask[k] == 1]
     x = np.zeros((1, N, 3), dtype=np.float32)
@@ -83,32 +84,32 @@ def test_the_drawing(digicam_like):
     w = np.array([[0.5, 0.25], [1.0, 0.5], [-0.5, 0.125]], dtype=np.float32)          # (tap, [centre, ring 1])
     layer.kernel_rings.assign(w.reshape(3, 2, 1, 1, 1))
     expected = (9 * 0.5 + 30 * 0.25) + (42 * 1.0 + 15 * 0.5) + (10 * -0.5 + 23 * 0.125)
-    assert layer(x).numpy()[0, patch, 1, 0] == pytest.approx(expected)
+    assert ops.convert_to_numpy(layer(x))[0, patch, 1, 0] == pytest.approx(expected)
     summed = make_layer(digicam_like, filters=1, t=3)
     summed.kernel_rings.assign(w.reshape(3, 2, 1, 1, 1))
-    assert summed(x).numpy()[0, patch, 1, 0] == pytest.approx((9 * 0.5 + 86 * 0.25) + (42 * 1.0 + 71 * 0.5) + (10 * -0.5 + 79 * 0.125))
+    assert ops.convert_to_numpy(summed(x))[0, patch, 1, 0] == pytest.approx((9 * 0.5 + 86 * 0.25) + (42 * 1.0 + 71 * 0.5) + (10 * -0.5 + 79 * 0.125))
 
 
 def test_a_missing_neighbour_counts_as_pad_value(digicam_like):
     layer = make_layer(digicam_like, filters=1, t=1, eps_t=0, neighbor_reduce="max", pad_value=0.0)
-    neigh = layer.neigh_idx.numpy()
+    neigh = np.asarray(layer.neigh_idx)
     edge = next(p for p in range(N) if (neigh[p] < 0).any())
     layer.kernel_rings.assign(np.array([0.0, 1.0], dtype=np.float32).reshape(1, 2, 1, 1, 1))        # the score is the max of ring 1
     x = np.full((1, N, 1), -3.0, dtype=np.float32)
-    assert layer(x).numpy()[0, edge, 0, 0] == 0.0                     # the missing neighbour (0) is above the real ones (-3)
+    assert ops.convert_to_numpy(layer(x))[0, edge, 0, 0] == 0.0                     # the missing neighbour (0) is above the real ones (-3)
     inside = next(p for p in range(N) if (neigh[p] >= 0).all())
-    assert layer(x).numpy()[0, inside, 0, 0] == -3.0
+    assert ops.convert_to_numpy(layer(x))[0, inside, 0, 0] == -3.0
 
 
 @pytest.mark.parametrize("eps_xy", [1, 2])
 def test_quantized_paths_agree(digicam_like, eps_xy):
     q = make_layer(digicam_like, eps_xy=eps_xy, neighbor_reduce="max", quantize_step=QSTEP)
     f = make_layer(digicam_like, eps_xy=eps_xy, neighbor_reduce="max")
-    set_weights(q); f.kernel_rings.assign(q.kernel_rings.numpy())
+    set_weights(q); f.kernel_rings.assign(ops.convert_to_numpy(q.kernel_rings))
     x = codes()
-    integer = q.call_quantized(x).numpy()
+    integer = ops.convert_to_numpy(q.call_quantized(x))
     np.testing.assert_array_equal(integer, q.call_quantized_numpy(x))                 # TensorFlow against the numpy loops
-    np.testing.assert_allclose(q(x, training=False).numpy(), f(x).numpy(), atol=1e-4)  # lossless accumulators: the integer path is the float one
+    np.testing.assert_allclose(ops.convert_to_numpy(q(x, training=False)), ops.convert_to_numpy(f(x)), atol=1e-4)  # lossless accumulators: the integer path is the float one
     np.testing.assert_allclose(integer, brute_force(q, x, "max"), atol=1e-4)
 
 
@@ -122,9 +123,9 @@ def test_deployed_formats_with_derived_accumulators_are_lossless(digicam_like):
     weights = np.random.default_rng(3).integers(-127, 128, q.kernel_rings.shape).astype(np.float32) / 128.0      # on the SQ1.7 grid
     q.kernel_rings.assign(weights); f.kernel_rings.assign(weights)
     x = codes()
-    np.testing.assert_allclose(q(x, training=False).numpy(), f(x).numpy(), atol=1e-5)
-    np.testing.assert_allclose(q(x, training=True).numpy(), f(x).numpy(), atol=1e-5)
-    np.testing.assert_array_equal(q.call_quantized(x).numpy(), q.call_quantized_numpy(x))
+    np.testing.assert_allclose(ops.convert_to_numpy(q(x, training=False)), ops.convert_to_numpy(f(x)), atol=1e-5)
+    np.testing.assert_allclose(ops.convert_to_numpy(q(x, training=True)), ops.convert_to_numpy(f(x)), atol=1e-5)
+    np.testing.assert_array_equal(ops.convert_to_numpy(q.call_quantized(x)), q.call_quantized_numpy(x))
 
 
 def test_accumulators_are_derived_for_one_term_per_ring(digicam_like):
@@ -139,15 +140,13 @@ def test_training_with_fake_quant_matches_inference_and_has_gradients(digicam_li
     step = dict(QSTEP, convolution_accumulator="SQ5.2", temporal_accumulator="SQ6.2")
     layer = make_layer(digicam_like, neighbor_reduce="max", quantize_step=step, fake_quant_accumulators=True, overflow_mode="AP_SAT")
     set_weights(layer)
-    x = tf.constant(codes())
-    np.testing.assert_allclose(layer(x, training=True).numpy(), layer(x, training=False).numpy(), atol=1e-5)
-    with tf.GradientTape() as tape:
-        loss = tf.reduce_sum(layer(x, training=True))
-    gradient = tape.gradient(loss, layer.kernel_rings)
-    assert gradient is not None and float(tf.reduce_sum(tf.abs(gradient))) > 0
+    x = ops.convert_to_tensor(codes())
+    np.testing.assert_allclose(ops.convert_to_numpy(layer(x, training=True)), ops.convert_to_numpy(layer(x, training=False)), atol=1e-5)
+    gradient = weight_gradients(lambda: ops.sum(layer(x, training=True)), [layer.kernel_rings])[0]
+    assert gradient is not None and np.abs(gradient).sum() > 0
     weights_only = make_layer(digicam_like, neighbor_reduce="max", quantize_step=QSTEP)            # the other training path (STE on the weights only)
     set_weights(weights_only)
-    np.testing.assert_allclose(weights_only(x, training=True).numpy(), weights_only(x, training=False).numpy(), atol=1e-4)
+    np.testing.assert_allclose(ops.convert_to_numpy(weights_only(x, training=True)), ops.convert_to_numpy(weights_only(x, training=False)), atol=1e-4)
 
 
 def test_validation_config_and_names(digicam_like):
@@ -162,6 +161,6 @@ def test_validation_config_and_names(digicam_like):
     assert again.neighbor_reduce == "max"
     assert layer.get_params()["neighbor_reduce"] == "max" and layer.stage_name().startswith("tdscanmax11h")
     summed = make_layer(digicam_like)
-    summed.kernel_rings.assign(layer.kernel_rings.numpy())
+    summed.kernel_rings.assign(ops.convert_to_numpy(layer.kernel_rings))
     assert summed._filename_fingerprint() != layer._filename_fingerprint()            # same weights, another stage: other file names
     assert summed._weights_id() == layer._weights_id()                                # the id is the weights only

@@ -1,8 +1,10 @@
 """n_pe weighting: the weights, the channels, the weighted pairwise loss, the zone metrics and the dataset channels."""
 import numpy as np
+from keras import ops
 import pytest
+from backend_tools import batches_of, gradient, to_numpy
+import keras
 
-tf = pytest.importorskip("tensorflow")
 
 from synthetic import write_ctapipe_h5
 from triggerkit.camera import sst1m
@@ -35,7 +37,7 @@ def test_defaults_and_validation():
 def test_channels_ignore_mode():
     label = np.array([1, 1, 1, 0], np.float32)
     n_pe = np.array([20.0, 40.0, 60.0, 5.0], np.float32)
-    ch = NpeWeighting(30, 50, below="ignore").channels(label, n_pe).numpy()
+    ch = ops.convert_to_numpy(NpeWeighting(30, 50, below="ignore").channels(label, n_pe))
     # [label, positive weight, negative weight, in zone]
     np.testing.assert_allclose(ch, [[1, 0.0, 0, 0], [1, 0.5, 0, 1], [1, 1.0, 0, 1], [0, 0.0, 1, 0]])
 
@@ -43,7 +45,7 @@ def test_channels_ignore_mode():
 def test_channels_negative_mode():
     label = np.array([1, 1, 1, 0], np.float32)
     n_pe = np.array([20.0, 40.0, 60.0, 5.0], np.float32)
-    ch = NpeWeighting(30, 50, below="negative").channels(label, n_pe).numpy()
+    ch = ops.convert_to_numpy(NpeWeighting(30, 50, below="negative").channels(label, n_pe))
     np.testing.assert_allclose(ch, [[1, 0.0, 1.0, 0], [1, 0.5, 0.5, 1], [1, 1.0, 0.0, 1], [0, 0.0, 1.0, 0]])
 
 
@@ -68,8 +70,8 @@ def test_weighted_bce_ignores_what_has_no_weight():
     """Keras' BCE with the soft target and the weight: a gamma of weight 0 changes nothing."""
     channels = NpeWeighting(30, 50).channels(np.array([1, 1, 0], np.float32), np.array([20.0, 80.0, 0.0], np.float32))
     target, weight = bce_target_and_weight(channels)
-    logits = tf.constant([[-3.0], [2.0], [-1.0]])
-    bce = tf.keras.losses.BinaryCrossentropy(from_logits=True)
+    logits = ops.convert_to_tensor([[-3.0], [2.0], [-1.0]])
+    bce = keras.losses.BinaryCrossentropy(from_logits=True)
     with_all = float(bce(target[:, None], logits, sample_weight=weight))
     without = float(bce(target[1:, None], logits[1:], sample_weight=weight[1:]))
     # the mean is over the batch: the same sum, divided by 3 or by 2
@@ -111,7 +113,7 @@ def test_weighted_loss_matches_a_reference_implementation(below):
     rng = np.random.default_rng(3)
     label = (rng.random(16) < 0.5).astype(np.float32)
     n_pe = np.where(label > 0, rng.uniform(0, 90, 16), 0.0).astype(np.float32)
-    channels = NpeWeighting(30, 50, below=below).channels(label, n_pe).numpy()
+    channels = ops.convert_to_numpy(NpeWeighting(30, 50, below=below).channels(label, n_pe))
     scores = rng.normal(size=16).astype(np.float32)
     assert float(PairwiseAUCLoss(1.0, weighted=True)(channels, scores)) == pytest.approx(_reference_loss(channels, scores), rel=1e-5)
 
@@ -132,10 +134,8 @@ def test_a_weak_gamma_gives_a_small_loss_not_the_same_loss():
 def test_ignored_gamma_gets_no_gradient():
     n_pe = np.array([80, 80, 10, 5, 5, 80, 5, 5], np.float32)                      # the third sample is a low-n_pe gamma
     channels = _channels_for(LABEL, n_pe, below="ignore")
-    x = tf.Variable(SCORES)
-    with tf.GradientTape() as tape:
-        loss = PairwiseAUCLoss(1.0, weighted=True)(channels, x)
-    grad = tape.gradient(loss, x).numpy()
+    loss = PairwiseAUCLoss(1.0, weighted=True)(channels, SCORES)
+    grad = gradient(lambda x: PairwiseAUCLoss(1.0, weighted=True)(channels, x), SCORES)
     assert grad[2] == 0.0 and np.abs(np.delete(grad, 2)).min() > 0
 
 
@@ -143,10 +143,8 @@ def test_negative_gamma_acts_as_an_nsb_event():
     """In "negative" mode a gamma under the range is a negative of weight 1: the others see it as an NSB event."""
     n_pe = np.array([80, 80, 10, 5, 5, 80, 5, 5], np.float32)
     channels = _channels_for(LABEL, n_pe, below="negative")
-    x = tf.Variable(SCORES)
-    with tf.GradientTape() as tape:
-        loss = PairwiseAUCLoss(1.0, weighted=True)(channels, x)
-    grad = tape.gradient(loss, x).numpy()
+    loss = PairwiseAUCLoss(1.0, weighted=True)(channels, SCORES)
+    grad = gradient(lambda x: PairwiseAUCLoss(1.0, weighted=True)(channels, x), SCORES)
     assert grad[2] != 0.0                                                          # it is pushed down, like an NSB event
     relabelled = LABEL.copy()
     relabelled[2] = 0.0
@@ -159,10 +157,8 @@ def test_weighted_loss_is_zero_without_a_pair_and_has_a_gradient():
     only_nsb = _channels_for([0, 0, 0], [1, 1, 1])
     assert float(PairwiseAUCLoss(1.0, weighted=True)(only_nsb, np.array([1.0, 2.0, 3.0], np.float32))) == 0.0
     channels = _channels_for(LABEL, np.full(8, 100.0), shape="hard", n_high=0.0)
-    x = tf.Variable(SCORES)
-    with tf.GradientTape() as tape:
-        loss = PairwiseAUCLoss(1.0, weighted=True)(channels, x)
-    grad = tape.gradient(loss, x).numpy()
+    loss = PairwiseAUCLoss(1.0, weighted=True)(channels, SCORES)
+    grad = gradient(lambda x: PairwiseAUCLoss(1.0, weighted=True)(channels, x), SCORES)
     assert np.isfinite(grad).all() and np.abs(grad).sum() > 0
 
 
@@ -176,9 +172,9 @@ def test_loss_config_round_trip():
 def test_zone_labels_and_eval_targets():
     channels = _channels_for([1, 1, 0], [20.0, 60.0, 0.0])
     pos, neg = zone_labels(channels)
-    assert pos.numpy().tolist() == [False, True, False] and neg.numpy().tolist() == [False, False, True]
+    assert np.asarray(pos).tolist() == [False, True, False] and np.asarray(neg).tolist() == [False, False, True]
     targets = eval_targets(channels)
-    assert targets["trigger"].shape == (3, 1) and targets["in_zone"].numpy().ravel().tolist() == [0, 1, 0]
+    assert targets["trigger"].shape == (3, 1) and np.asarray(targets["in_zone"]).ravel().tolist() == [0, 1, 0]
 
 
 def _brute_auc(pos, neg):
@@ -206,13 +202,13 @@ def test_zone_auc_metrics_only_count_the_zone():
 
 
 def test_exact_metrics_report_the_zone(capsys):
-    class Scorer(tf.keras.Model):
+    class Scorer(keras.Model):
         def call(self, x, training=False):
             return {"trigger": x}
 
     n_pe = np.array([80, 20, 10, 5, 5, 80, 5, 5], np.float32)
     channels = _channels_for(LABEL, n_pe)
-    ds = tf.data.Dataset.from_tensor_slices((SCORES[:, None], eval_targets(channels))).batch(4)
+    ds = batches_of((SCORES[:, None], {key: to_numpy(value) for key, value in eval_targets(channels).items()}), 4)
     callback = ExactMetrics(ds, ds, output="trigger")
     callback.set_model(Scorer())
     logs = {}
@@ -231,12 +227,12 @@ def test_dataset_adds_the_channels_from_the_event_n_pe(tmp_path):
     train_ds, _ = ds.train_val_datasets()
     seen = 0
     for features, label in train_ds:
-        ch = features["npe_channels"].numpy()
+        ch = np.asarray(features["npe_channels"])
         assert ch.shape == (len(label), 4)
-        np.testing.assert_array_equal(ch[:, 0], label.numpy())                    # channel 0 is the label
-        expected = weighting.channels(label.numpy(), features["n_pe"].numpy()).numpy()
+        np.testing.assert_array_equal(ch[:, 0], np.asarray(label))                    # channel 0 is the label
+        expected = ops.convert_to_numpy(weighting.channels(np.asarray(label), np.asarray(features["n_pe"])))
         np.testing.assert_allclose(ch, expected)
-        assert (ch[label.numpy() == 0, 2] == 1).all() and (ch[label.numpy() == 0, 1] == 0).all()   # the NSB is untouched
+        assert (ch[np.asarray(label) == 0, 2] == 1).all() and (ch[np.asarray(label) == 0, 1] == 0).all()   # the NSB is untouched
         seen += len(label)
     assert seen > 0
 
@@ -251,11 +247,11 @@ def test_dataset_board_channels_use_the_boards_own_p_e(tmp_path):
     train_ds, _ = ds.train_val_datasets()
     n_gamma = 0
     for features, label in train_ds:
-        ch = features["npe_channels"].numpy()
+        ch = np.asarray(features["npe_channels"])
         assert ch.shape[1:] == (3, 4) and label.shape[1:] == (3,)
-        n_pe = features["true_image"].numpy() @ own.T                             # n_pe of each board's own patches
+        n_pe = np.asarray(features["true_image"]) @ own.T                             # n_pe of each board's own patches
         gamma_event = ch[..., 0].max(axis=1) > 0.5                                # the event flag, not the board cut
-        expected = weighting.channels(np.tile(gamma_event[:, None], (1, 3)).astype(np.float32), n_pe).numpy()
+        expected = ops.convert_to_numpy(weighting.channels(np.tile(gamma_event[:, None], (1, 3)).astype(np.float32), n_pe))
         np.testing.assert_allclose(ch, expected)
         n_gamma += int(gamma_event.sum())
     assert n_gamma > 0
@@ -273,9 +269,9 @@ def test_keras_fit_with_the_weighted_loss_and_zone_metrics():
     gamma = (rng.random(n) < 0.5).astype(np.float32)
     n_pe = np.where(gamma > 0, rng.uniform(5, 120, n), 0.0).astype(np.float32)
     x = (gamma * (0.5 + n_pe / 100.0) + rng.normal(0, 0.3, n)).astype(np.float32)[:, None]
-    channels = NpeWeighting(30, 50, below="negative").channels(gamma, n_pe).numpy()
-    model = tf.keras.Sequential([tf.keras.layers.Input((1,)), tf.keras.layers.Dense(n_filters)])
-    model.compile(optimizer=tf.keras.optimizers.Adam(0.05), loss=PairwiseAUCLossMulti(1.0, weighted=True),
+    channels = ops.convert_to_numpy(NpeWeighting(30, 50, below="negative").channels(gamma, n_pe))
+    model = keras.Sequential([keras.layers.Input((1,)), keras.layers.Dense(n_filters)])
+    model.compile(optimizer=keras.optimizers.Adam(0.05), loss=PairwiseAUCLossMulti(1.0, weighted=True),
                   metrics=make_per_filter_auc_metrics(n_filters, zone=True))
     history = model.fit(x, channels, batch_size=64, epochs=15, verbose=0, shuffle=False).history
     assert history["loss"][-1] < history["loss"][0]
@@ -284,7 +280,7 @@ def test_keras_fit_with_the_weighted_loss_and_zone_metrics():
 
 def test_unknown_n_pe_weighs_nothing_and_never_gives_nan():
     for below in ("ignore", "negative"):
-        ch = NpeWeighting(below=below).channels(np.array([0, 1], np.float32), np.array([np.nan, np.nan], np.float32)).numpy()
+        ch = ops.convert_to_numpy(NpeWeighting(below=below).channels(np.array([0, 1], np.float32), np.array([np.nan, np.nan], np.float32)))
         assert np.isfinite(ch).all()
         assert ch[0].tolist() == [0.0, 0.0, 1.0, 0.0]                 # an NSB event with an unknown n_pe is still a plain negative
         assert ch[1, 1] == 0.0 and ch[1, 3] == 0.0                    # a gamma with an unknown n_pe has no weight and is not in the zone
@@ -297,9 +293,9 @@ def test_weighted_loss_and_metric_take_the_board_shape():
     channels = NpeWeighting(below="negative").channels(label, n_pe)               # (B, 3 boards, 4)
     scores = rng.normal(size=(6, 3, 2)).astype(np.float32)                        # (B, boards, F)
     loss = PairwiseAUCLossMulti(1.0, weighted=True)
-    assert float(loss(channels, scores)) == pytest.approx(float(loss(tf.reshape(channels, (-1, 4)), tf.reshape(scores, (-1, 2)))))
+    assert float(loss(channels, scores)) == pytest.approx(float(loss(ops.reshape(channels, (-1, 4)), ops.reshape(scores, (-1, 2)))))
     metric = PerFilterPairwiseAUCMetric(2, column=0, zone=True)
     metric.update_state(channels, scores)
     flat = PerFilterPairwiseAUCMetric(2, column=0, zone=True)
-    flat.update_state(tf.reshape(channels, (-1, 4)), tf.reshape(scores, (-1, 2)))
+    flat.update_state(ops.reshape(channels, (-1, 4)), ops.reshape(scores, (-1, 2)))
     assert float(metric.result()) == pytest.approx(float(flat.result()))

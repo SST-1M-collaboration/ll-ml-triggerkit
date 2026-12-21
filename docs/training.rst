@@ -18,7 +18,7 @@ Which events are learned from
    extra types of ``train_on`` that are **positives** (label 1, like the gammas): the trigger is trained to fire on them. They are weighted by ``npe_weighting`` like a gamma, are
    never down-weighted, and have no ``negative_weights``. ``features["particle"]`` still tells the types apart.
 ``watch=["proton", "muon"]``, ``watch_max=N``
-   sources that are **evaluated, not learned from**. ``dataset.watch_datasets()`` gives one ``tf.data`` per entry, read like the validation gammas (no shuffle,
+   sources that are **evaluated, not learned from**. ``dataset.watch_datasets()`` gives one loader of numpy batches per entry, read like the validation gammas (no shuffle,
    no NSB). ``watch_max`` caps the events read per source: a statistic that divides by the simulated total must scale it by the same fraction. A type the
    training also reads (``"gamma"``, or a type of ``train_on``) is watched on its validation files only.
 
@@ -36,14 +36,15 @@ The options above together, with a binary cross-entropy. The protons are negativ
 
 .. code-block:: python
 
-   import tensorflow as tf
+   import numpy as np
+   from keras import ops
    from triggerkit.data import Simulation, TriggerDataset
    from triggerkit.data.simulation import PARTICLES
    from triggerkit.training import NpeWeighting, ParticleRates, bce_target_and_weight, eval_targets
    from triggerkit.training.exact_metrics import ExactMetrics
 
    def in_range(n_pe):                                             # a window: "ramp" and "hard" have no upper end
-       return tf.cast(tf.logical_and(n_pe >= 50.0, n_pe <= 200.0), tf.float32)
+       return ops.cast(ops.logical_and(n_pe >= 50.0, n_pe <= 200.0), "float32")
 
    sim = Simulation(gamma=gamma_files, proton=proton_files, muon=muon_files, nsb=nsb_files)
    dataset = TriggerDataset(sim, batch_size=64, tel_id_only=1,
@@ -53,19 +54,18 @@ The options above together, with a binary cross-entropy. The protons are negativ
                             npe_weighting=NpeWeighting(50, 200, shape=in_range, below="ignore", n_cut=50, n_max=200))
    raw_train, raw_val = dataset.train_val_datasets()
 
-   def pack(features, label):                                      # what the loss reads: [target, weight] per event
+   def pack(features, label):                                      # numpy arrays in, numpy arrays out. What the loss reads: [target, weight] per event
        target, weight = bce_target_and_weight(features["npe_channels"])
-       return features["waveform"], {"trigger": tf.stack([target, weight], axis=-1)}
+       return features["waveform"], {"trigger": np.stack([target, weight], axis=-1)}
 
    def weighted_bce(y_true, y_pred):                               # the model gives a logit, (B, 1), under the name "trigger"
        target, weight = y_true[..., 0], y_true[..., 1]
-       bce = tf.nn.sigmoid_cross_entropy_with_logits(labels=target, logits=y_pred[..., 0])
-       return tf.math.divide_no_nan(tf.reduce_sum(weight * bce), tf.reduce_sum(weight))
+       bce = ops.binary_crossentropy(target, y_pred[..., 0], from_logits=True)
+       return ops.divide_no_nan(ops.sum(weight * bce), ops.sum(weight))
 
    def pack_eval(features, label):                                 # ExactMetrics: hard label and "in the range", the protons left out of the negatives
        keep = features["particle"] != PARTICLES["proton"]
-       return (tf.boolean_mask(features["waveform"], keep),
-               {name: tf.boolean_mask(value, keep) for name, value in eval_targets(features["npe_channels"]).items()})
+       return features["waveform"][keep], {name: value[keep] for name, value in eval_targets(features["npe_channels"]).items()}
 
    def pack_particles(features, label):                            # ParticleRates: the type of every event
        return features["waveform"], {"particle": features["particle"]}

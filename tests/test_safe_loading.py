@@ -23,7 +23,6 @@ def test_history_json_roundtrip_with_numpy_values(tmp_path):
 
 
 def test_legacy_npy_history_is_not_loaded_unless_trusted(tmp_path, capsys):
-    pytest.importorskip("tensorflow")
     from synthetic import write_ctapipe_h5
     from triggerkit.TriggerChain import TriggerChain
     from triggerkit.data import TriggerDataset

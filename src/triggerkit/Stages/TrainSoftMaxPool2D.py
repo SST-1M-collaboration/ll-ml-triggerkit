@@ -1,9 +1,10 @@
-import tensorflow as tf
+import keras
+from keras import ops
 from keras.saving import register_keras_serializable
 
 
 @register_keras_serializable(package="Trigger")
-class TrainSoftMaxPool2D(tf.keras.layers.Layer):
+class TrainSoftMaxPool2D(keras.layers.Layer):
     def __init__(self, beta=5.0, reduce_channels=False, **kwargs):
         super().__init__(**kwargs)
         # beta controls the smoothness: larger beta ≈ hard max, smaller beta ≈ smoother average
@@ -18,17 +19,17 @@ class TrainSoftMaxPool2D(tf.keras.layers.Layer):
         If reduce_channels is True, the reduction also spans the channel axis to
         yield a single score per sample (B,).
         """
-        x = tf.cast(x, tf.float32)
+        x = ops.cast(x, "float32")
 
         # axes to pool over (space/time) and optionally channels
         axes = [1, 2]
-        if self.reduce_channels and x.shape.rank == 4:
+        if self.reduce_channels and len(x.shape) == 4:
             axes.append(3)
 
         if training:
             # Soft max-pooling using log-sum-exp with temperature 1/beta to approximate max
-            return (1.0 / self.beta) * tf.reduce_logsumexp(self.beta * x, axis=axes)
-        return tf.reduce_max(x, axis=axes)
+            return (1.0 / self.beta) * ops.logsumexp(self.beta * x, axis=tuple(axes))
+        return ops.max(x, axis=tuple(axes))
 
     def get_config(self):
         cfg = super().get_config()

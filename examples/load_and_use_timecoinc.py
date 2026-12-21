@@ -5,7 +5,7 @@ architecture (HexOverTime, TimeSummary, ...) lives in ./timecoinc_layers.py,
 NOT inside the triggerkit package -- see that file's docstring for why. That
 has one practical consequence for loading a saved model: Keras only resolves a
 custom class once the module that @register_keras_serializable's it has been
-imported, so BOTH of these must happen before tf.keras.models.load_model():
+imported, so BOTH of these must happen before keras.models.load_model():
 
   1. `import timecoinc_layers`            -- registers HexOverTime, TimeSummary,
                                               MaskCells, GlobalHexMeanMax,
@@ -76,9 +76,9 @@ def main():
         max_gamma_samples_train=256, max_nsb_samples_train=256,
         load_ram=True, seed=0,
     )
-    train_ds, _val_ds = dataset.train_val_datasets()
+    train_ds, _val_ds = dataset.train_val_datasets()     # numpy batches
 
-    feats, y = next(iter(train_ds))
+    feats, y = train_ds[0]
     # The dataset yields (B, 1, 432, 50); HexOverTime's SequentialBody pack expects
     # (B, 432, 50) -- same reshape train_timecoinc.py's own eval block uses.
     wf = np.asarray(feats["waveform"]).reshape(-1, 432, 50)

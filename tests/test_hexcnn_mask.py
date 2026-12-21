@@ -3,9 +3,9 @@ import os
 import sys
 
 import numpy as np
+from keras import ops
 import pytest
 
-tf = pytest.importorskip("tensorflow")
 pytest.importorskip("keras_hexagdly")
 
 from synthetic import N_PIX, write_ctapipe_h5
@@ -22,9 +22,9 @@ def test_grid_to_patches_inverts_scatter_to_grid():
     x = np.random.default_rng(0).random((3, N_PIX, 1)).astype("float32")
     grid = ScatterToGrid.from_geometry(geom)(x)                              # (3, 1, H, W, 1)
     back = GridToPatches.from_geometry(geom)(grid[:, 0])
-    np.testing.assert_allclose(back.numpy(), x[:, :, 0])
+    np.testing.assert_allclose(np.asarray(back), x[:, :, 0])
     again = GridToPatches.from_config(GridToPatches.from_geometry(geom).get_config())
-    np.testing.assert_allclose(again(grid[:, 0]).numpy(), x[:, :, 0])
+    np.testing.assert_allclose(ops.convert_to_numpy(again(grid[:, 0])), x[:, :, 0])
 
 
 def test_board_grid_to_patches_reads_each_patch_from_its_owner_board():
@@ -32,15 +32,15 @@ def test_board_grid_to_patches_reads_each_patch_from_its_owner_board():
     x = np.random.default_rng(1).random((2, N_PIX, 1)).astype("float32")
     grids = ScatterToBoards.from_geometry(geom)(x)                           # (6, 1, 19, 14, 1)
     layer = BoardGridToPatches.from_geometry(geom)
-    np.testing.assert_allclose(layer(grids[:, 0]).numpy(), x[:, :, 0])
+    np.testing.assert_allclose(ops.convert_to_numpy(layer(grids[:, 0])), x[:, :, 0])
     again = BoardGridToPatches.from_config(layer.get_config())
-    np.testing.assert_allclose(again(grids[:, 0]).numpy(), x[:, :, 0])
+    np.testing.assert_allclose(ops.convert_to_numpy(again(grids[:, 0])), x[:, :, 0])
 
 
 def test_subtract_pedestal():
-    wf = tf.constant(np.full((2, 3, 4), 120, "uint16"))
-    ped = tf.constant(np.full((2, 3), 100, "int32"))
-    np.testing.assert_allclose(SubtractPedestal(0.5)([wf, ped]).numpy(), 10.0)
+    wf = ops.convert_to_tensor(np.full((2, 3, 4), 120, "uint16"))
+    ped = ops.convert_to_tensor(np.full((2, 3), 100, "int32"))
+    np.testing.assert_allclose(ops.convert_to_numpy(SubtractPedestal(0.5)([wf, ped])), 10.0)
 
 
 @pytest.mark.parametrize("per_board,grid", [(True, (19, 14)), (False, (24, 24))])
@@ -69,7 +69,7 @@ def test_outputs_and_a_training_step(tmp_path, monkeypatch):
     train_ds = train_ds.map(mask_model.pack)
     (wf, ped), targets = next(iter(train_ds))
     assert targets["trigger"].shape[1:] == (3,) and targets["mask"].shape[1:] == (N_PIX,)
-    assert targets["mask"].numpy().max() == 1.0                              # the gamma pulse puts pixels in the mask
+    assert np.asarray(targets["mask"]).max() == 1.0                              # the gamma pulse puts pixels in the mask
 
     model = mask_model.make_model(patch_geometry())
     out = model([wf, ped])
@@ -89,8 +89,8 @@ def test_only_the_first_time_window_samples_are_read():
     later = wf.copy()
     later[:, :, 32:] = rng.integers(0, 60, (2, N_PIX, 18))                 # change what comes after
     a, b = model([wf, ped]), model([later, ped])
-    np.testing.assert_allclose(a["trigger"].numpy(), b["trigger"].numpy(), atol=1e-6)
+    np.testing.assert_allclose(ops.convert_to_numpy(a["trigger"]), ops.convert_to_numpy(b["trigger"]), atol=1e-6)
     changed = wf.copy()
     changed[:, :, :32] = rng.integers(0, 60, (2, N_PIX, 32))               # change what is read
-    assert not np.allclose(a["trigger"].numpy(), model([changed, ped])["trigger"].numpy())
+    assert not np.allclose(ops.convert_to_numpy(a["trigger"]), ops.convert_to_numpy(model([changed, ped])["trigger"]))
     assert model.count_params() == 4826                                      # weights do not depend on T
