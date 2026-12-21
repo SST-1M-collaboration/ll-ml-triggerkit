@@ -35,7 +35,7 @@ keras = "~3.12.0"
 tensorflow = { version = "~2.20.0", optional = true }
 # torch and jax: the versions the test suite was run with (2026-12). Keras runs PyTorch without compiling the model: several times slower than the two others.
 torch = { version = ">=2.16", optional = true }
-jax = { version = ">=0.11", optional = true }
+jax = { version = "~0.11.2", optional = true }
 # ~0.32.0: the version sst1mpipe 0.32 is built on (ctapipe 0.33 also reorganised its containers, the simulation converter has not been ported).
 ctapipe = "~0.32.0"
 # The SST-1M analysis chain: it reads the real files (SST1MEventSource.fill_r0_event: pixel and patch order, swapped modules), and its camera matrices and trigger

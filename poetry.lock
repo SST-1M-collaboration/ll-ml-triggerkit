@@ -2126,118 +2126,65 @@ type = ["pytest-mypy (>=1.0.1)"]
 
 [[package]]
 name = "jax"
-version = "0.12.1"
+version = "0.11.2"
 description = "Differentiate, compile, and transform Numpy code."
 optional = true
 python-versions = ">=3.12"
 files = [
-    {file = "jax-0.12.1-py3-none-any.whl", hash = "sha256:617d896256e0e3781f5e6b0e5bcdbe49b038d63f69d37dd8de1edf0f1c9f0573"},
-    {file = "jax-0.12.1.tar.gz", hash = "sha256:34b04d0df57f7ce81aacb3ee2c969d7a18e5b729ea5f0bf37969f5c5e010f4a8"},
+    {file = "jax-0.11.2-py3-none-any.whl", hash = "sha256:59e7ed9bd9ace049f4856752fe580c890e0164e1c023f40fadac386408daad66"},
+    {file = "jax-0.11.2.tar.gz", hash = "sha256:540dc0bed96bd5a0d8acca15cf16198fea98ef2fc151d40bdf1ace49eb76efd9"},
 ]
 
 [package.dependencies]
-jaxlib = "0.12.1"
+jaxlib = "0.11.2"
 ml_dtypes = ">=0.5.0"
-numpy = ">=2.2"
+numpy = ">=2.1"
 opt_einsum = "*"
 scipy = ">=1.15"
 
 [package.extras]
-ci = ["jaxlib (==0.12.0.1)"]
-cuda = ["jax-cuda12-plugin[with-cuda] (==0.12.1)", "jaxlib (==0.12.1)"]
-cuda12 = ["jax-cuda12-plugin[with-cuda] (==0.12.1)", "jaxlib (==0.12.1)"]
-cuda12-local = ["jax-cuda12-plugin (==0.12.1)", "jaxlib (==0.12.1)"]
-cuda13 = ["jax-cuda13-plugin[with-cuda] (==0.12.1)", "jaxlib (==0.12.1)"]
-cuda13-local = ["jax-cuda13-plugin (==0.12.1)", "jaxlib (==0.12.1)"]
+ci = ["jaxlib (==0.11.1)"]
+cuda = ["jax-cuda12-plugin[with-cuda] (==0.11.2)", "jaxlib (==0.11.2)"]
+cuda12 = ["jax-cuda12-plugin[with-cuda] (==0.11.2)", "jaxlib (==0.11.2)"]
+cuda12-local = ["jax-cuda12-plugin (==0.11.2)", "jaxlib (==0.11.2)"]
+cuda13 = ["jax-cuda13-plugin[with-cuda] (==0.11.2)", "jaxlib (==0.11.2)"]
+cuda13-local = ["jax-cuda13-plugin (==0.11.2)", "jaxlib (==0.11.2)"]
 k8s = ["kubernetes"]
-minimum-jaxlib = ["jaxlib (==0.12.1)"]
-oneapi = ["jax-oneapi-plugin[with-oneapi] (==0.12.1)", "jaxlib (==0.12.1)"]
-rocm = ["jax-rocm7-plugin[device-all,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10 = ["jax-rocm10-plugin[device-all,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx1010 = ["jax-rocm10-plugin[device-gfx1010,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx1011 = ["jax-rocm10-plugin[device-gfx1011,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx1012 = ["jax-rocm10-plugin[device-gfx1012,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx1030 = ["jax-rocm10-plugin[device-gfx1030,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx1031 = ["jax-rocm10-plugin[device-gfx1031,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx1032 = ["jax-rocm10-plugin[device-gfx1032,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx1033 = ["jax-rocm10-plugin[device-gfx1033,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx1034 = ["jax-rocm10-plugin[device-gfx1034,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx1035 = ["jax-rocm10-plugin[device-gfx1035,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx1036 = ["jax-rocm10-plugin[device-gfx1036,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx1100 = ["jax-rocm10-plugin[device-gfx1100,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx1101 = ["jax-rocm10-plugin[device-gfx1101,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx1102 = ["jax-rocm10-plugin[device-gfx1102,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx1103 = ["jax-rocm10-plugin[device-gfx1103,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx1150 = ["jax-rocm10-plugin[device-gfx1150,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx1151 = ["jax-rocm10-plugin[device-gfx1151,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx1152 = ["jax-rocm10-plugin[device-gfx1152,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx1153 = ["jax-rocm10-plugin[device-gfx1153,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx1200 = ["jax-rocm10-plugin[device-gfx1200,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx1201 = ["jax-rocm10-plugin[device-gfx1201,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx1250 = ["jax-rocm10-plugin[device-gfx1250,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx908 = ["jax-rocm10-plugin[device-gfx908,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx90a = ["jax-rocm10-plugin[device-gfx90a,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx942 = ["jax-rocm10-plugin[device-gfx942,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm10-device-gfx950 = ["jax-rocm10-plugin[device-gfx950,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7 = ["jax-rocm7-plugin[device-all,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx1010 = ["jax-rocm7-plugin[device-gfx1010,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx1011 = ["jax-rocm7-plugin[device-gfx1011,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx1012 = ["jax-rocm7-plugin[device-gfx1012,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx1030 = ["jax-rocm7-plugin[device-gfx1030,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx1031 = ["jax-rocm7-plugin[device-gfx1031,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx1032 = ["jax-rocm7-plugin[device-gfx1032,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx1033 = ["jax-rocm7-plugin[device-gfx1033,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx1034 = ["jax-rocm7-plugin[device-gfx1034,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx1035 = ["jax-rocm7-plugin[device-gfx1035,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx1036 = ["jax-rocm7-plugin[device-gfx1036,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx1100 = ["jax-rocm7-plugin[device-gfx1100,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx1101 = ["jax-rocm7-plugin[device-gfx1101,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx1102 = ["jax-rocm7-plugin[device-gfx1102,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx1103 = ["jax-rocm7-plugin[device-gfx1103,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx1150 = ["jax-rocm7-plugin[device-gfx1150,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx1151 = ["jax-rocm7-plugin[device-gfx1151,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx1152 = ["jax-rocm7-plugin[device-gfx1152,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx1153 = ["jax-rocm7-plugin[device-gfx1153,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx1200 = ["jax-rocm7-plugin[device-gfx1200,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx1201 = ["jax-rocm7-plugin[device-gfx1201,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx1250 = ["jax-rocm7-plugin[device-gfx1250,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx908 = ["jax-rocm7-plugin[device-gfx908,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx90a = ["jax-rocm7-plugin[device-gfx90a,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx942 = ["jax-rocm7-plugin[device-gfx942,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-device-gfx950 = ["jax-rocm7-plugin[device-gfx950,with-rocm] (==0.12.1.*)", "jaxlib (==0.12.1)"]
-rocm7-local = ["jax-rocm7-plugin (==0.12.1.*)", "jaxlib (==0.12.1)"]
-tpu = ["jaxlib (==0.12.1)", "libtpu (==0.0.53.*)", "requests"]
+minimum-jaxlib = ["jaxlib (==0.11.2)"]
+oneapi = ["jax-oneapi-plugin[with-oneapi] (==0.11.2)", "jaxlib (==0.11.2)"]
+rocm7-local = ["jax-rocm7-plugin (==0.11.2.*)", "jaxlib (==0.11.2)"]
+tpu = ["jaxlib (==0.11.2)", "libtpu (==0.0.48.*)", "requests"]
 xprof = ["xprof"]
 
 [[package]]
 name = "jaxlib"
-version = "0.12.1"
+version = "0.11.2"
 description = "XLA library for JAX"
 optional = true
 python-versions = ">=3.12"
 files = [
-    {file = "jaxlib-0.12.1-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:c5ac929cc5037fdb000ce5fc16d13a9e114819ac4d60a285b073a4ebc091b8d4"},
-    {file = "jaxlib-0.12.1-cp312-cp312-manylinux_2_27_aarch64.whl", hash = "sha256:1ff691a4b1cc5cf7f958ff95d21d3f00d9a6c44b522b8bbe93a57b021dc92429"},
-    {file = "jaxlib-0.12.1-cp312-cp312-manylinux_2_27_x86_64.whl", hash = "sha256:596a8a7772aa92e32c2c40967577c3ffea00645544e2166a54f50208b4003f42"},
-    {file = "jaxlib-0.12.1-cp312-cp312-win_amd64.whl", hash = "sha256:f6ce9ee0fbff98d7d462d2cbc80ce965da0be9d961998200574862c0268c2253"},
-    {file = "jaxlib-0.12.1-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:0bc51f229b684a3fe9b6d430428db16c265d436a879762fd35c88ef233c0e915"},
-    {file = "jaxlib-0.12.1-cp313-cp313-manylinux_2_27_aarch64.whl", hash = "sha256:7f120a3e77c6c6f8ab5246e920ff3260d1a4b045f3a9b6990baf403f7844c221"},
-    {file = "jaxlib-0.12.1-cp313-cp313-manylinux_2_27_x86_64.whl", hash = "sha256:5d29c5f1ff9643ef8366a24cfecedb8a98c0bad4f0c87d5d9a47721c6fc193d8"},
-    {file = "jaxlib-0.12.1-cp313-cp313-win_amd64.whl", hash = "sha256:005ecb763d42e1f5e589c249c907cb7c5941da886651f60e8e9548002a674d2d"},
-    {file = "jaxlib-0.12.1-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:9f0f66f06c5cc4ada97fa40803adedd46c343e877a83b4e4cecff22d8bb56464"},
-    {file = "jaxlib-0.12.1-cp314-cp314-manylinux_2_27_aarch64.whl", hash = "sha256:df9fd653039b6b741ed2eabea55c9adbce65558d294b05d3590202ac3659248b"},
-    {file = "jaxlib-0.12.1-cp314-cp314-manylinux_2_27_x86_64.whl", hash = "sha256:85007bf4dadbcdfd84b951cdbfefd3c418c2ff2c30e93760dc83166847345112"},
-    {file = "jaxlib-0.12.1-cp314-cp314-win_amd64.whl", hash = "sha256:68fb189dd56e8189171e5a85b1b368bfb9395cb4ee0073453b70f21ec8b8c5aa"},
-    {file = "jaxlib-0.12.1-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:89bb3c2f76f4c55044fd95c82cc1aa1e77f4fcd730494a648ce67edb1977e953"},
-    {file = "jaxlib-0.12.1-cp314-cp314t-manylinux_2_27_aarch64.whl", hash = "sha256:7294b6c586842463f770876e99ab8126a75e721c3567cd73f13a467068be07f9"},
-    {file = "jaxlib-0.12.1-cp314-cp314t-manylinux_2_27_x86_64.whl", hash = "sha256:654d90ef59489966c9b077cc8f0632629d0fde29a08cc78db69495e1ab17f110"},
-    {file = "jaxlib-0.12.1-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:e36732f0824fa819d10a0f5811241a378af5f1c55b336734e1007a3bc6d82ffa"},
-    {file = "jaxlib-0.12.1-cp315-cp315-manylinux_2_27_aarch64.whl", hash = "sha256:7e094d917219aaea4be9189b2bd0941aaadac79a95db06768a6230636931e0e2"},
-    {file = "jaxlib-0.12.1-cp315-cp315-manylinux_2_27_x86_64.whl", hash = "sha256:61b631f9897aaf7d0d032c2c86c3eb094a36a9097e734bf2806ca26ca23b82f6"},
-    {file = "jaxlib-0.12.1-cp315-cp315-win_amd64.whl", hash = "sha256:3bdde574c03e568798efc738b58abea4005fca57321e5609b8f0e93c6fe7b333"},
-    {file = "jaxlib-0.12.1-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:412334e27d46a325b6a2d369a85d19c7452aab0cae29ea07da57f7afd981057f"},
-    {file = "jaxlib-0.12.1-cp315-cp315t-manylinux_2_27_aarch64.whl", hash = "sha256:86428d22825802e11bef8bcfe390d10cea1a6a6932cc8fd1ef63ce8b9ca8d575"},
-    {file = "jaxlib-0.12.1-cp315-cp315t-manylinux_2_27_x86_64.whl", hash = "sha256:3cb24d4ff03648236f5b01757b34487eb3415883519c67338b7479d6c0c56952"},
+    {file = "jaxlib-0.11.2-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:eca80e745b7623369a76b5f685676ec233a33a55d69f60fa7e57cbefcfd47adc"},
+    {file = "jaxlib-0.11.2-cp312-cp312-manylinux_2_27_aarch64.whl", hash = "sha256:d497004e80daa91b98258d645b374e8dff480bf017d2c5f3e30b1371ac8f54b1"},
+    {file = "jaxlib-0.11.2-cp312-cp312-manylinux_2_27_x86_64.whl", hash = "sha256:6338a1f0956f60d02529404ac33a8070015a52635cdb6bbb15d0d199757077bb"},
+    {file = "jaxlib-0.11.2-cp312-cp312-win_amd64.whl", hash = "sha256:53217a47d14eedd8fb5101f16aab1dfd58067835b4fb11910b50306218c7e620"},
+    {file = "jaxlib-0.11.2-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:766bd90e27a0ff53b87bb9d70c73565ec80b9b1165320ccb8f72de46b85510df"},
+    {file = "jaxlib-0.11.2-cp313-cp313-manylinux_2_27_aarch64.whl", hash = "sha256:5f9d3833cb2bea5e346bd2138ba74992017e0841c63d890a0157a13f9cbf439e"},
+    {file = "jaxlib-0.11.2-cp313-cp313-manylinux_2_27_x86_64.whl", hash = "sha256:5f3cac8d7030c1f80a182025d7171ea3b1245162a710f6e58d25ee3fe1748aac"},
+    {file = "jaxlib-0.11.2-cp313-cp313-win_amd64.whl", hash = "sha256:523e72d6e8d188b30bee9b6c62e5e9b769ac118aab5f07343588ba64d45cf9f3"},
+    {file = "jaxlib-0.11.2-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:edad6b2a18d63dc2964cc97a16d126dad41621edac79d651e0f6c8785d891369"},
+    {file = "jaxlib-0.11.2-cp314-cp314-manylinux_2_27_aarch64.whl", hash = "sha256:061468eb5ac6b6213215fd1102b237bcbc93f24480c881245b73619d0c2a321e"},
+    {file = "jaxlib-0.11.2-cp314-cp314-manylinux_2_27_x86_64.whl", hash = "sha256:1f31d8a6b1fb13181ff1807757506d10f6e7cba6b2707f7f80f73b853cb2ff22"},
+    {file = "jaxlib-0.11.2-cp314-cp314-win_amd64.whl", hash = "sha256:ea5e58673775ec7d3f46ade4e2d5a0d1673f30bb76f2a70c9b0036eafe5e4053"},
+    {file = "jaxlib-0.11.2-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:a17074e2c58fa5610f6ec61955939d53e6372f59931d75eb1010926e6d81565d"},
+    {file = "jaxlib-0.11.2-cp314-cp314t-manylinux_2_27_aarch64.whl", hash = "sha256:5b052113f7a8acb0b6f14b356c83bb0f1e7ba90df0b22bbcf476d3750de5ea22"},
+    {file = "jaxlib-0.11.2-cp314-cp314t-manylinux_2_27_x86_64.whl", hash = "sha256:d100ddb54a68d59cc3103729082324fccc4ca65e1d1b03c325208c43dd5c3c40"},
+    {file = "jaxlib-0.11.2-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:c2563f58a5d16f6b8d68bb65c1ba83e9ec81bea0d93cd3b1a73b0a5ffe76c1bb"},
+    {file = "jaxlib-0.11.2-cp315-cp315-manylinux_2_27_aarch64.whl", hash = "sha256:8df25d031827658fa434e6a8ff5c749700711fcc1553757d4bde4621019180cb"},
+    {file = "jaxlib-0.11.2-cp315-cp315-manylinux_2_27_x86_64.whl", hash = "sha256:b2965e43db9951a4b5e11dfd437477944fa5a4cc4f4fb969725788b90ebd7c09"},
+    {file = "jaxlib-0.11.2-cp315-cp315-win_amd64.whl", hash = "sha256:75db0922c72c511c71f9d022d7dcaca0d5492d30ad815041857fc447948c91f3"},
+    {file = "jaxlib-0.11.2-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:dc154e762e6a5b19d5061e69397edccfea8c3acfbc831e487e2f6e403a218d3a"},
+    {file = "jaxlib-0.11.2-cp315-cp315t-manylinux_2_27_aarch64.whl", hash = "sha256:33d9c43f729f0e5b597f3fca73b2e1b342877e063a7e259ab57b6cc6e686369e"},
+    {file = "jaxlib-0.11.2-cp315-cp315t-manylinux_2_27_x86_64.whl", hash = "sha256:4b553584279c42018dae4ede7963c7db6cdb35d1f36804b18a07256146c4529f"},
 ]
 
 [package.dependencies]
@@ -6843,4 +6790,4 @@ viewer = ["PyQt5", "pyqtgraph"]
 [metadata]
 lock-version = "2.0"
 python-versions = ">=3.12,<3.14"
-content-hash = "b7d9b17bccdf056238c8d8f2573387fc0cda473a79e9aea481e7109d67500d26"
+content-hash = "ce1ac4c25afffaaa1d7f4bdb0570d5ec45ec12b3ae23d3bac2c656f745a667c5"
