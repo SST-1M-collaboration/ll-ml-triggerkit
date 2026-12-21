@@ -168,14 +168,14 @@ Good to know:
 * ``tdscan.scores(a)`` is the score in threshold units (``gamma / 128``, threshold ``1037 / 128``); ``score_quantizer(a, tdscan.edges)`` of ``sst1mpipe.trigger.emulator``
   the input codes. ``score x 128`` is exact for weights in multiples of 1/128 (as the FPGA); for other weights use the score.
 * sst1mpipe's TDSCAN has one radius (the 6 neighbours) and one weight per ring; ``eps_t`` can change. Other radii, one weight per cell (``share_neighbors=False``) or no
-  input quantizer: use the TensorFlow chain below. Do not use its fixed-point mode with ``sst1mpipe_trigger_emulator_data.json``: those formats are not the deployed firmware.
+  input quantizer: use the Keras chain below. Do not use its fixed-point mode with ``sst1mpipe_trigger_emulator_data.json``: those formats are not the deployed firmware.
 
-*Checked on dataset_hdf5_v1 (2026-12-03):* ``beta`` and ``gamma`` (then computed by triggerkit's former numpy TDSCAN, which sst1mpipe's equals exactly: checked on 2 000 real events, 2026-12-07) are identical to the TensorFlow chains of the package and to ``--stages`` on all 432 x 82 values of
+*Checked on dataset_hdf5_v1 (2026-12-03):* ``beta`` and ``gamma`` (then computed by triggerkit's former numpy TDSCAN, which sst1mpipe's equals exactly: checked on 2 000 real events, 2026-12-07) are identical to the Keras chains of the package (TensorFlow backend) and to ``--stages`` on all 432 x 82 values of
 512 events. On 20 000 windows of ``nsb_triggerless/test``, the TDSCAN fires on 341 (52 kHz) and patch7 on 307 (47 kHz), against 49.9 and 48.2 kHz in the statistics
 scripts: within the statistical error.
 
-The same with the TensorFlow chains
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+The same with the Keras chains
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 The chains of the package give exactly the same numbers. Use them for large volumes (they run on the GPU) or to keep a stage inside a Keras model (to train it,
 or to put it in front of a network). A chain is built from files, which only give it the camera geometry and the number of samples; cut its model at the stage
@@ -185,7 +185,7 @@ to get the values before the maximum and the threshold. Continuing the snippet a
 
    import sys
 
-   import tensorflow as tf
+   import keras
    from triggerkit.TriggerChain import TriggerChain
 
    sys.path.insert(0, "ll-ml-triggerkit/examples")   # tdscan_chain.py is an example script, not part of the package
@@ -201,13 +201,13 @@ to get the values before the maximum and the threshold. Continuing the snippet a
        ring_weights=RING_WEIGHTS,
        tau=TDSCAN_THRESHOLD / 128,                           # the threshold of chain.model, in score units
    )
-   tdscan_model = tf.keras.Model(chain.model.input, tdscan.output)
+   tdscan_model = keras.Model(chain.model.input, tdscan.output)
 
    # A patch7 chain, and its model cut after the sums.
    patch7 = TriggerChain(files, simtel_nsb_path=nsb)
    sums = patch7.add_stage("digital_sum", mode="patch7")
    patch7.compile_chain()
-   patch7_model = tf.keras.Model(patch7.model.input, sums.output)
+   patch7_model = keras.Model(patch7.model.input, sums.output)
 
    x = alpha.astype(np.uint16)                                       # the chains take uint16
    score = tdscan_model.predict(x, batch_size=256, verbose=0)[..., 0]
@@ -219,6 +219,6 @@ to get the values before the maximum and the threshold. Continuing the snippet a
 Steps 3 and 4 of the snippet above then apply unchanged. ``build_chain`` takes the other knobs of the TDSCAN too (``eps_xy``, ``eps_t``, ``share_neighbors``, ``neighbor_reduce``,
 ``edges_func`` for edges that are not evenly spaced, ``edges_func=None`` for no input quantizer): see ``examples/tdscan_chain.py``.
 
-*Checked on dataset_hdf5_v1 (2026-12-03), the two blocks as written:* ``beta``, ``gamma`` and ``fired`` of TensorFlow are identical to the numpy ones, with the
+*Checked on dataset_hdf5_v1 (2026-12-03), the two blocks as written:* ``beta``, ``gamma`` and ``fired`` of the chains (TensorFlow backend, written with ``tf.keras.Model`` then) are identical to the numpy ones, with the
 deployed configuration (which also equals the defaults of sst1mpipe's ``TriggerTDSCANEmulator``) and with a changed one (edges 20 ... 132, weight of the neighbours at t+1 2^-3). On
 20 000 NSB windows, the two stages take 4.5 s on the GPU against 61 s in numpy on the CPU.

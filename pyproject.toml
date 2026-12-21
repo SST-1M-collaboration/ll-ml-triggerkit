@@ -67,8 +67,9 @@ torch = ["torch"]
 jax = ["jax"]
 # Hex CNN bodies (models/hexcnn.py, SequentialBody hex layers).
 hexcnn = ["keras-hexagdly"]
-# Fully quantized (HGQ2) models and their hls4ml export; needs the hex layers too.
-qat = ["keras-hexagdly", "hgq2", "hls4ml", "quantizers", "tensorflow"]
+# Fully quantized (HGQ2) models and their hls4ml export; needs the hex layers too. No backend: add "tensorflow", "torch" or "jax" (none of these packages needs
+# TensorFlow; the hls4ml exports of the reference models were validated under the TensorFlow backend).
+qat = ["keras-hexagdly", "hgq2", "hls4ml", "quantizers"]
 # sim_telarray viewer (triggerkit-viewer, triggerkit.viewer): the GUI (the reading of simtel files is eventio, a core dependency).
 viewer = ["pyqtgraph", "PyQt5"]
 

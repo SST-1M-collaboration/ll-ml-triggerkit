@@ -2,7 +2,7 @@ How the statistics were checked
 ===============================
 
 The generation of the statistics (patch7, the TDSCAN, a CNN alone, a CNN in cascade) was checked on 2026-11-10 against a recomputation in plain numpy that
-shares no code with the TensorFlow chains: the events are read again from the HDF5 files, the fold's transform is applied by hand, the window is cut, and the
+shares no code with the Keras chains: the events are read again from the HDF5 files, the fold's transform is applied by hand, the window is cut, and the
 score is recomputed.
 
 .. code-block:: python
@@ -74,7 +74,7 @@ What was not checked
 --------------------
 
 * Only ``--quick`` runs were recomputed event by event.
-* The recomputation used the former numpy TDSCAN and patch7 of triggerkit (sst1mpipe's now), which were validated earlier against the TensorFlow chain and against the FPGA decisions on real data; a
+* The recomputation used the former numpy TDSCAN and patch7 of triggerkit (sst1mpipe's now), which were validated earlier against the Keras chain (TensorFlow backend) and against the FPGA decisions on real data; a
   mistake common to both would not show.
 * The scaled denominator assumes that the first events of each type are representative of all of them.
 * The cascade was checked on the reference fold only, with a CNN that takes 16 samples, and not with the 200 kHz NSB.

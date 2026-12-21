@@ -30,7 +30,7 @@ What goes into a file
 ``/description``
    What the run tests (a free text), its UUID, date and time, machine, software versions and git commit.
 
-The layout is documented in :mod:`triggerkit.Statistics.H5StatsWriter`. Reading it needs numpy and h5py only (no TensorFlow).
+The layout is documented in :mod:`triggerkit.Statistics.H5StatsWriter`. Reading it needs numpy and h5py only (no Keras, no backend).
 
 Making one: ``compute_statistics``
 ----------------------------------
