@@ -365,6 +365,31 @@ The training test used for protons and muons: the same hex CNN trained to keep t
 simulated protons and muons, once with synthetic ones, everything else identical; both judged on the same simulated test protons and muons. One
 seed each (60 and 25 epochs).
 
+Simulated and synthetic images side by side
+-------------------------------------------
+
+In each figure the two upper rows are sim_telarray showers from files the laws were not fitted on, the two lower rows synthetic ones. The events are
+drawn at random in each range of n_pe, not chosen: compare the kind of image, not one event with the one below it. One hexagon is one pixel, filled
+with its charge without noise; nothing is interpolated. The reference is the simulation: there are no real showers of a known kind to show. Two
+events per range illustrate, they prove nothing: the comparison with numbers is the table above. Script: ``docs/make_synthetic_figures.py``.
+
+.. figure:: img/synthetic_gammas.png
+   :alt: Eight simulated gammas above eight synthetic gammas, from 20 to 500 photoelectrons
+
+   Gammas: a bright core and a faint halo around it, in both.
+
+.. figure:: img/synthetic_protons.png
+   :alt: Eight simulated protons above eight synthetic protons, from 20 to 500 photoelectrons
+
+   Protons: islands and scattered light. Known gap: above ~200-300 p.e. the light of the synthetic ones is spread over a smooth ellipse, where the
+   simulated ones have a brighter centre (last column).
+
+.. figure:: img/synthetic_muons.png
+   :alt: Eight simulated muons above eight synthetic muons, from 20 to 300 photoelectrons
+
+   Muons: whole rings above ~150-200 p.e., arcs below, a few pixels for the faintest. The known gap of the faint muons (12-30 p.e.) is a difference of
+   proportions (more synthetic images on which no ring can be fitted): it cannot be seen on two events.
+
 .. _synthetic-refit:
 
 Refitting a law on another production

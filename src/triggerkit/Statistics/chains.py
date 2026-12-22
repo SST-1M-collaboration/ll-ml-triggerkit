@@ -1,4 +1,4 @@
-"""How a chain is given to the statistics report: its config, the fold to read it under, its label and, when it has an FPGA implementation, its timing.
+"""How a chain is given to the statistics report: its config, the fold to read it under, its label and, when it has an FPGA implementation, its timing::
 
     from triggerkit.Statistics.chains import Chain, FpgaTiming
 
