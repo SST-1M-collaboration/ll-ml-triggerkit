@@ -56,7 +56,7 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 
 from triggerkit.synthetic.copula import LEVELS, NODES, ConditionalCopula, window
-from triggerkit.synthetic.gammas import KnownGapsWarning, ShowerGenerator, ShowerLaw, _arrays
+from triggerkit.synthetic.gammas import KnownGapsWarning, ShowerGenerator, ShowerLaw, _arrays, _check_npe_min
 
 LAW_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "proton_law.npz")
 EVENT_NAMES = ("n_islands", "main_share", "length", "width", "skew", "t0", "grad", "sig_t", "diff_dt", "diff_rms")
@@ -187,11 +187,14 @@ class ProtonLaw:
         law.size_corr = d["size_corr"]
         return law
 
-    def sample_npe(self, rng):
+    def sample_npe(self, rng, npe_min=None):
+        """n_pe of one event, at least ``npe_min`` if given (drawn in the tail of the power law above it)."""
+        low = self.n_min if npe_min is None else max(_check_npe_min(npe_min, self.n_max), self.n_min)
+        tail = (low / self.n_min) ** -self.alpha                                             # P(n_pe >= low): 1 without npe_min
         while True:
-            n = int(np.floor(self.n_min * rng.random() ** (-1.0 / self.alpha)))
+            n = int(np.floor(self.n_min * (tail * rng.random()) ** (-1.0 / self.alpha)))
             if n <= self.n_max:
-                return n
+                return max(n, int(low))
 
 
 class ProtonGenerator(ShowerGenerator):
@@ -272,15 +275,17 @@ class ProtonGenerator(ShowerGenerator):
             pixel, time, amp = np.r_[pixel[keep], p2], np.r_[time[keep], t2], np.r_[amp[keep], self._amp(len(p2))]
         return pixel, time, amp
 
-    def _finish(self, parts, info, t0, nsb_mhz):
+    def _finish(self, parts, info, t0, nsb_mhz, npe_min):
         pixel = np.concatenate([p for p, _, _ in parts])
+        if npe_min is not None and len(pixel) < npe_min:         # some p.e. could not be placed in the camera: another event
+            return self.event(t0, nsb_mhz, npe_min)
         time = self._place(np.concatenate([t for _, t, _ in parts]), t0)
         amplitude = np.concatenate([a for _, _, a in parts])
         signal, true_image = self.electronics(pixel, time, amplitude)
         info.update(npe=len(pixel), pixel=pixel, time=time, amplitude=amplitude)
         return self._at_nsb(signal, nsb_mhz), true_image, info
 
-    def _no_island(self, n, t_main, t0, nsb_mhz):
+    def _no_island(self, n, t_main, t0, nsb_mhz, npe_min):
         """An image without any island: its n p.e. from the pooled histograms of such images, around a centre uniform over the camera."""
         law, rng = self.law, self.rng
         npe_bin = int(np.searchsorted(law.npe_bins, n, side="right") - 1)
@@ -298,9 +303,9 @@ class ProtonGenerator(ShowerGenerator):
         self._drawn = []
         none = np.zeros(len(self.pixels), bool)
         part = self._diffuse(draw, n, np.zeros(len(self.pixels)), none)
-        return self._finish([part], dict(n_islands=0, diffuse=len(part[0]), main=0, sat_counts=[]), t0, nsb_mhz)
+        return self._finish([part], dict(n_islands=0, diffuse=len(part[0]), main=0, sat_counts=[]), t0, nsb_mhz, npe_min)
 
-    def event(self, t0=None, nsb_mhz=None):
+    def event(self, t0=None, nsb_mhz=None, npe_min=None):
         """``(signal (432, 82) float32 ADC, true_image (432,) int32, info dict)`` of one synthetic proton. ``info``: ``npe`` (p.e. in the camera),
         ``n_islands`` (islands drawn), the p.e. of the main island (``main``), of each satellite (``sat_counts``) and of the diffuse light
         (``diffuse``), and every p.e. (``pixel``, ``time``, ``amplitude``; the islands first, then the diffuse light).
@@ -311,12 +316,17 @@ class ProtonGenerator(ShowerGenerator):
 
         ``nsb_mhz``: the NSB of the sky the event is for, in MHz (sst1mpipe convention, the number given to ``RealNsbGenerator``): the signal is
         multiplied by :func:`~triggerkit.synthetic.gammas.voltage_drop_factor`. None (default): the signal as the law gives it, right for 300 MHz.
-        ``true_image`` and ``info`` do not change."""
+        ``true_image`` and ``info`` do not change.
+
+        ``npe_min``: only events with at least this number of p.e. in the camera (``info["npe"] >= npe_min``), drawn directly from the part of the law
+        above it: the same events as a cut on ``npe``, without the time lost on the rejected ones. None (default): the whole law (>= 12 p.e.).
+        ``ValueError`` above the largest n_pe of the law. The protons above ~200-300 p.e. are too spread (module docstring): a high ``npe_min``
+        keeps mostly those."""
         law, rng = self.law, self.rng
-        n = law.sample_npe(rng)
+        n = law.sample_npe(rng, npe_min)
         e = dict(zip(EVENT_NAMES, law.event.sample(n, rng)[0]))
         if rng.random() < np.interp(np.log(n), np.log(NODES), law.p_none):
-            return self._no_island(n, e["t0"], t0, nsb_mhz)
+            return self._no_island(n, e["t0"], t0, nsb_mhz, npe_min)
         k = max(int(round(e["n_islands"])), 1)
         sats = []
         for rank in range(1, k):
@@ -392,4 +402,5 @@ class ProtonGenerator(ShowerGenerator):
         occupied = np.zeros(len(self.pixels), bool)                  # the island pixels: no diffuse p.e. there
         occupied[np.concatenate([pp for pp, _, _ in parts])] = True
         dpart = self._diffuse(diffuse_draw, budget, q_isl, occupied)
-        return self._finish(parts + [dpart], dict(n_islands=k, diffuse=len(dpart[0]), main=len(parts[0][0]), sat_counts=[len(x[0]) for x in parts[1:]]), t0, nsb_mhz)
+        return self._finish(parts + [dpart], dict(n_islands=k, diffuse=len(dpart[0]), main=len(parts[0][0]), sat_counts=[len(x[0]) for x in parts[1:]]),
+                            t0, nsb_mhz, npe_min)

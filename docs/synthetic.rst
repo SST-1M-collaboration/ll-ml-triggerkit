@@ -181,7 +181,7 @@ share their arguments and their output:
 * ``spe``: True (default) draws the amplitude of each p.e. from the single-p.e. spectrum of the production (mean 1, with its cross-talk tail);
   False gives every p.e. an amplitude of exactly 1.
 
-``event(t0=None, nsb_mhz=None)`` returns a tuple ``(signal, true_image, info)``:
+``event(t0=None, nsb_mhz=None, npe_min=None)`` returns a tuple ``(signal, true_image, info)``:
 
 ``signal``
    ``(432, 82)`` float32, ADC per patch and per sample, noise-free and before the FADC clip: the same thing as ``true_signal_r0_alpha`` in a
@@ -301,6 +301,12 @@ arc, blurred by the optics (module docstring of :mod:`triggerkit.synthetic.muons
 median of their start times is ``t0`` (samples, may be fractional), and the delays inside the shower are kept. The pulse of a p.e. lasts about 16
 samples; what falls outside samples 0-81 is cut from ``signal``, and ``true_image`` still counts it. The other draws are the same with or without
 ``t0``: ``event()`` and ``event(t0=30)`` from the same seed give the same pixels, amplitudes and true image, shifted in time.
+
+**Only the bright events:** ``npe_min``. ``event(npe_min=100)`` gives an event with at least 100 p.e. in the camera (``info["npe"] >= 100``). Its number of
+p.e. is drawn directly from the part of the law above the limit: the events are those a cut on ``info["npe"]`` would keep, without drawing the others.
+For a range, cut the top yourself. The protons above ~200-300 p.e. are too spread (table below): a high ``npe_min`` keeps mostly those.
+For the muons keep ``npe_min`` below ~270: only 0.1 % of the simulated muons are above, and the law spreads them evenly up to its largest one
+(7762 p.e.), far too bright.
 
 **Protons and muons warn.** Creating a :class:`~triggerkit.synthetic.ProtonGenerator` or a :class:`~triggerkit.synthetic.MuonGenerator` emits a
 :class:`~triggerkit.synthetic.KnownGapsWarning` that names the validated range and the gaps (see the table below). Once you have read it:

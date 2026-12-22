@@ -238,3 +238,25 @@ def test_nsb_mhz_scales_the_signal_by_the_voltage_drop_and_nothing_else(cls):
 def test_nsb_mhz_out_of_the_voltage_drop_model_is_refused():
     with pytest.raises(ValueError, match="covers"):
         GammaGenerator(seed=1).event(nsb_mhz=50_000)
+
+
+@pytest.mark.parametrize("cls", [GammaGenerator, ProtonGenerator, MuonGenerator])
+def test_npe_min_gives_the_events_a_cut_on_npe_would_keep(cls):
+    cut, direct = quiet(cls, seed=5), quiet(cls, seed=6)
+    npe = np.array([direct.event(npe_min=40)[2]["npe"] for _ in range(400)])
+    assert npe.min() >= 40
+    kept = np.array([n for n in (cut.event()[2]["npe"] for _ in range(1500)) if n >= 40])
+    a, b = (npe >= 80).mean(), (kept >= 80).mean()                # the share above twice the limit is the one of the cut
+    assert abs(a - b) < 4.5 * np.sqrt(0.25 / len(npe) + 0.25 / len(kept)), (a, b)
+
+
+@pytest.mark.parametrize("cls", [GammaGenerator, ProtonGenerator, MuonGenerator])
+def test_npe_min_limits(cls):
+    plain, low = quiet(cls, seed=5), quiet(cls, seed=5)
+    for _ in range(10):                                           # a limit below the law changes nothing
+        assert np.array_equal(plain.event()[0], low.event(npe_min=5)[0])
+    signal, true_image, info = low.event(t0=30, nsb_mhz=1000, npe_min=99.5)          # with the other options, and rounded up
+    assert true_image.sum() == info["npe"] >= 100 and np.median(info["time"]) == pytest.approx(30)
+    for wrong in (10 ** 7, float("nan")):
+        with pytest.raises(ValueError, match="npe_min"):
+            low.event(npe_min=wrong)

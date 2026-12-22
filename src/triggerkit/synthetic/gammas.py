@@ -277,11 +277,14 @@ class ShowerLaw(_HaloTables):
         law._load_tables(d)
         return law
 
-    def sample_npe(self, rng):
+    def sample_npe(self, rng, npe_min=None):
+        """n_pe of one event, at least ``npe_min`` if given (drawn in the tail of the power law above it)."""
+        low = self.n_min if npe_min is None else max(_check_npe_min(npe_min, self.n_max), self.n_min)
+        tail = ((low - self.shift) / (self.n_min - self.shift)) ** -self.alpha               # P(n_pe >= low): 1 without npe_min
         while True:
-            n = int(np.floor(self.shift + (self.n_min - self.shift) * rng.random() ** (-1.0 / self.alpha)))
+            n = int(np.floor(self.shift + (self.n_min - self.shift) * (tail * rng.random()) ** (-1.0 / self.alpha)))
             if n <= self.n_max:
-                return n
+                return max(n, int(low))
 
     def _inverse(self, u, atoms, probs, qc):
         """The value at probability ``u`` of the mixed distribution: atoms (values, probabilities) + continuous part (quantiles ``qc`` at LEVELS)."""
@@ -332,6 +335,13 @@ def voltage_drop_factor(nsb_mhz):
     any law fitted on a production tuned for 300 MHz. ``ValueError`` for an NSB the model does not cover."""
     from triggerkit.camera.voltage_drop import charge_drop_at_rate
     return charge_drop_at_rate(22, float(nsb_mhz)) / charge_drop_at_rate(22, LAW_NSB_MHZ)
+
+
+def _check_npe_min(npe_min, largest):
+    """``npe_min`` as a whole number of p.e.; refused above the ``largest`` n_pe of the law."""
+    if not npe_min <= largest:
+        raise ValueError(f"npe_min must be at most {int(largest)}, the largest n_pe of the law, got {npe_min!r}")
+    return int(np.ceil(npe_min))
 
 
 class ShowerGenerator:
@@ -436,7 +446,7 @@ class GammaGenerator(ShowerGenerator):
             v = -v
         return cx + u * np.cos(psi) - v * np.sin(psi), cy + u * np.sin(psi) + v * np.cos(psi), t
 
-    def event(self, t0=None, nsb_mhz=None):
+    def event(self, t0=None, nsb_mhz=None, npe_min=None):
         """``(signal (432, 82) float32 ADC, true_image (432,) int32, info dict)`` of one synthetic gamma. ``info``: ``npe`` (p.e. in the camera), the
         centre ``cx``, ``cy`` (cm), the orientation ``psi`` (rad), ``n_core`` (p.e. of the core), every p.e. (drawn position ``x``, ``y``, ``pixel``,
         start ``time`` in samples, ``amplitude`` before the voltage drop; the core first, then the halo), the 7 numbers (``p_<name>``).
@@ -447,9 +457,13 @@ class GammaGenerator(ShowerGenerator):
 
         ``nsb_mhz``: the NSB of the sky the event is for, in MHz (sst1mpipe convention, the number given to ``RealNsbGenerator``): the signal is
         multiplied by :func:`~triggerkit.synthetic.gammas.voltage_drop_factor`. None (default): the signal as the law gives it, right for 300 MHz.
-        ``true_image`` and ``info`` do not change."""
+        ``true_image`` and ``info`` do not change.
+
+        ``npe_min``: only events with at least this number of p.e. in the camera (``info["npe"] >= npe_min``), drawn directly from the part of the law
+        above it: the same events as a cut on ``npe``, without the time lost on the rejected ones. None (default): the whole law (>= 12 p.e.).
+        ``ValueError`` above the largest n_pe of the law."""
         law, rng = self.law, self.rng
-        n = law.sample_npe(rng)
+        n = law.sample_npe(rng, npe_min)
         centre = self.pixels[rng.integers(len(self.pixels))] + rng.uniform(-0.5, 0.5, 2) * self.pitch
         psi = rng.uniform(0, 2 * np.pi)
         p = law.sample_numbers(n, rng)
@@ -460,6 +474,8 @@ class GammaGenerator(ShowerGenerator):
         if n - len(pixel) > 0:
             p2, t2 = self._photons(lambda m: self._halo(m, p, centre[0], centre[1], psi, npe_bin), n - len(pixel))
             pixel, time = np.r_[pixel, p2], np.r_[time, t2]
+        if npe_min is not None and len(pixel) < npe_min:         # some p.e. could not be placed in the camera: another event
+            return self.event(t0, nsb_mhz, npe_min)
         time = self._place(time, t0)
         amplitude = self._amp(len(pixel))
         signal, true_image = self.electronics(pixel, time, amplitude)

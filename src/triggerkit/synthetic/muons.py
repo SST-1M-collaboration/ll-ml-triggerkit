@@ -55,7 +55,7 @@ import numpy as np
 from scipy.optimize import least_squares
 
 from triggerkit.synthetic.copula import ConditionalCopula
-from triggerkit.synthetic.gammas import KnownGapsWarning, ShowerGenerator, ShowerLaw, _arrays
+from triggerkit.synthetic.gammas import KnownGapsWarning, ShowerGenerator, ShowerLaw, _arrays, _check_npe_min
 
 LAW_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "muon_law.npz")
 MUON_MASS = 0.105658                       # GeV
@@ -188,10 +188,23 @@ class MuonLaw:
             setattr(law, k, float(v) if v.ndim == 0 else v)
         return law
 
-    def sample_population(self, rng):
+    def _share_below(self, npe):
+        """The probability of an n_pe below ``npe``: where the quantile function reaches it (it has steps: no plain interpolation)."""
+        q = self.npe_quantiles
+        i = int(np.searchsorted(q, npe))
+        return 0.0 if i == 0 else float(LEVELS[i - 1] + (LEVELS[i] - LEVELS[i - 1]) * (npe - q[i - 1]) / (q[i] - q[i - 1]))
+
+    def sample_population(self, rng, npe_min=None):
         """dict of ``npe`` (n_pe, in the camera) and COPULA_NAMES (energy in GeV instead of its log) of one muon: n_pe from its quantile function, the
-        others from the copula given n_pe."""
-        npe = float(np.interp(rng.random(), LEVELS, self.npe_quantiles))
+        others from the copula given n_pe. ``npe_min``: n_pe drawn in the part of its distribution at or above it."""
+        u = rng.random()
+        if npe_min is not None:
+            npe_min = _check_npe_min(npe_min, self.npe_quantiles[-1])
+            below = self._share_below(npe_min)
+            u = below + (1.0 - below) * u
+        npe = float(np.interp(u, LEVELS, self.npe_quantiles))
+        if npe_min is not None:
+            npe = max(npe, float(npe_min))                       # the rounding of u
         x = dict(zip(COPULA_NAMES, self.population.sample(npe, rng)[0]))
         x["energy"], x["npe"] = np.exp(x.pop("log_energy")), int(np.floor(npe))
         return x
@@ -214,7 +227,7 @@ class MuonGenerator(ShowerGenerator):
         edges = np.r_[_AZ - np.pi / 720, np.pi]
         return np.interp(self.rng.random(m), self._cdf_cache[key], edges)
 
-    def event(self, t0=None, nsb_mhz=None):
+    def event(self, t0=None, nsb_mhz=None, npe_min=None):
         """``(signal (432, 82) float32 ADC, true_image (432,) int32, info dict)`` of one synthetic muon. ``info``: ``npe`` (p.e. in the camera),
         ``energy`` (GeV), ``offset`` (rad), ``rho`` (impact / mirror radius), ``phi0`` (rad), the ring centre ``cx``, ``cy``, ``radius`` and ``spread``
         (cm), and every p.e. (``pixel``, ``time``, ``amplitude``).
@@ -225,10 +238,15 @@ class MuonGenerator(ShowerGenerator):
 
         ``nsb_mhz``: the NSB of the sky the event is for, in MHz (sst1mpipe convention, the number given to ``RealNsbGenerator``): the signal is
         multiplied by :func:`~triggerkit.synthetic.gammas.voltage_drop_factor`. None (default): the signal as the law gives it, right for 300 MHz.
-        ``true_image`` and ``info`` do not change."""
+        ``true_image`` and ``info`` do not change.
+
+        ``npe_min``: only events with at least this number of p.e. in the camera (``info["npe"] >= npe_min``), drawn directly from the part of the law
+        above it: the same events as a cut on ``npe``, without the time lost on the rejected ones. None (default): the whole law (>= 12 p.e.).
+        ``ValueError`` above the largest n_pe of the law. Keep it below ~270 p.e.: only 0.1 % of the simulated muons are above, and
+        the law spreads them evenly up to its largest one (7762 p.e.), far too bright."""
         law, rng = self.law, self.rng
         while True:
-            x = law.sample_population(rng)
+            x = law.sample_population(rng, npe_min)
             radius = law.scale * float(theta_c(x["energy"], law.eta, law.de)) * max(x["radius_ratio"], 0.0)
             rho, spread = max(x["rho"], 0.0), max(x["spread"], 0.05)
             t_event = law.t_centre + law.s_e * rng.normal()
@@ -249,7 +267,7 @@ class MuonGenerator(ShowerGenerator):
                 continue
             self._drawn = []
             pixel, time = self._photons(ring, x["npe"])              # drawn on the whole ring, kept when in the camera, until n_pe are in it
-            if len(pixel) < N_MIN:
+            if len(pixel) < (N_MIN if npe_min is None else max(N_MIN, npe_min)):
                 continue
             time = self._place(time, t0)
             amplitude = self._amp(len(pixel))
