@@ -306,6 +306,54 @@ samples; what falls outside samples 0-81 is cut from ``signal``, and ``true_imag
 :class:`~triggerkit.synthetic.KnownGapsWarning` that names the validated range and the gaps (see the table below). Once you have read it:
 ``warnings.filterwarnings("ignore", category=KnownGapsWarning)``.
 
+.. _synthetic-on-real-noise:
+
+Synthetic showers on real noise
+-------------------------------
+
+The noise does not have to come from a generator: a synthetic gamma, proton or muon is only a signal, and it can be added to any noise event that is
+**signed** (not clipped at 0). Here, synthetic muons on the pedestal events of a real file. Convert the real file once, with its raw pixels::
+
+    triggerkit-convert --to-process-file SST1M2_20261114_0030.fits.fz --output-hdf5-file noise.hdf5 \
+        --waveform r0 --no-emulated --pedestal-only
+
+Then:
+
+.. code-block:: python
+
+   import numpy as np
+   from triggerkit.camera import sst1m, voltage_drop
+   from triggerkit.data.real_noise import load_pool
+   from triggerkit.synthetic import MuonGenerator
+   from triggerkit.synthetic.gammas import LAW_NSB_MHZ
+
+   pool = load_pool("noise.hdf5")                       # the real pedestal events: raw ADC (n, 1296, 50) and their baseline
+   muons, rng = MuonGenerator(seed=1), np.random.default_rng(2)
+   triplets = sst1m.patch_triplets()                    # (432, 3): the pixels of each patch
+   in_law = voltage_drop.charge_drop_at_rate(22, LAW_NSB_MHZ)               # 0.950: the voltage drop already in the synthetic signal
+
+   def muon_on_real_noise():
+       row = int(rng.integers(len(pool)))
+       noise = pool.waveforms[row].astype(np.int32) - np.floor(pool.pedestal[row]).astype(np.int32)[:, None]
+       noise = noise[triplets].sum(axis=1)              # (432, 50): the signed patch sums of the real event
+       k = voltage_drop.factor(pool.charge_drop[pool.chunk[row]], in_law)   # (1296,): the voltage drop measured on this noise
+       k[pool.off[row]] = 0.0                           # a pixel without data in the real event gets no signal
+       signal, true_image, info = muons.event()         # without nsb_mhz: k replaces it
+       signal = signal[:, :noise.shape[1]] * k[triplets].mean(axis=1)[:, None]                # 82 samples cut to the 50 of the real window
+       return np.clip(np.rint(noise + signal), 0, 255).astype(np.uint8), true_image, info
+
+   r0alpha, true_image, info = muon_on_real_noise()     # (432, 50) uint8
+
+* **The voltage drop comes from the noise itself.** ``k`` is the correction of :class:`~triggerkit.data.RealNoise`: the charge drop of each pixel in its chunk
+  of 100 pedestal events, over the one of the laws. Do not give ``nsb_mhz`` as well: the drop would be applied twice. The signal is per patch, so the
+  factor is the mean of the 3 pixels.
+* **The window.** A real event has 50 samples. By default the light of a muon starts around sample 19.5 and its pulse lasts about 16 samples, so it
+  fits; with ``event(t0=...)``, keep ``t0`` below about 30.
+* **Not from an** ``r0alpha``. It is clipped at 0: the noise below 0 is lost, and a signal added on top gives too high a value. Start from raw pixels.
+* **Check that the file has a sky.** The first files of a night can be dark runs, with the electronic noise only: the median of ``pool.variance`` is
+  then about 2 ADC², against 35 for this file (182 MHz with sst1mpipe).
+* Bright nights: ``load_pool`` leaves out the events whose variance is out of the range of the voltage-drop model, and refuses a file that has no other.
+
 .. _synthetic-stream:
 
 A training stream
