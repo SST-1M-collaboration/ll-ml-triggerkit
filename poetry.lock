@@ -5942,12 +5942,14 @@ opcua = ["opcua"]
 
 [[package]]
 name = "sst1mpipe"
-version = "0.32.0a2"
+version = "0.32.0b1"
 description = "Analysis chain for the SST-1M prototype"
 optional = false
 python-versions = ">=3.12"
-files = []
-develop = false
+files = [
+    {file = "sst1mpipe-0.32.0b1-py3-none-any.whl", hash = "sha256:a7bc17127f4be0a4b207c2fb213c4e3a2e5d9ecd0244e68c129047553175b652"},
+    {file = "sst1mpipe-0.32.0b1.tar.gz", hash = "sha256:c72bcf5d2c9cab1092ba1d917acd817876fcdcf50e7118cb5ee0b028db737a3b"},
+]
 
 [package.dependencies]
 astropy = ">=7"
@@ -5978,12 +5980,6 @@ wrapt = "*"
 dev = ["build", "ruff", "sst1mpipe[docs,tests]", "twine"]
 docs = ["nbsphinx", "numpydoc", "sphinx", "sphinx-argparse", "sphinx-automodapi", "sphinx-design", "sphinx-rtd-theme", "sphinx-togglebutton", "sphinxcontrib-mermaid"]
 tests = ["coverage", "nbmake", "pytest"]
-
-[package.source]
-type = "git"
-url = "https://github.com/SST-1M-collaboration/sst1mpipe.git"
-reference = "v0.32.0a2"
-resolved_reference = "d4a5a03ac2586806de518092edd9e317428efde1"
 
 [[package]]
 name = "stack-data"
@@ -6790,4 +6786,4 @@ viewer = ["PyQt5", "pyqtgraph"]
 [metadata]
 lock-version = "2.0"
 python-versions = ">=3.12,<3.14"
-content-hash = "ce1ac4c25afffaaa1d7f4bdb0570d5ec45ec12b3ae23d3bac2c656f745a667c5"
+content-hash = "ead80129b741bb95f459e59f60bb3d53a97bcca5fd95b20df7457ab12effa244"

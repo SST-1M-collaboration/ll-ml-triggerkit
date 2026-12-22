@@ -442,8 +442,8 @@ def merge(simtel_files, real_files, output_file, signal="true-signal", also_nois
     ``simulated_charge_drop`` (required): the charge drop (voltage drop of the SiPMs) already in the simulated signal, in (0, 1]: 1.0 for a simulation made with the nominal (dark) parameters, 0.970 for the
     noise-free gammas tuned "low" (TEL2, 177 MHz), 0.950 for ``NSBmed4``. The signal of each pixel is multiplied by the charge drop of that pixel in the chunk of 100 pedestal events of the real event, over this
     number (:mod:`triggerkit.camera.voltage_drop`, with how to find the value for a simulation, how to check a real file first with :func:`pedestal_chunks`, and how to read the factor of an event from the file
-written); the pedestal events of a chunk the model does not cover are not used: a bright night can have none left (``RuntimeError``; see "Limit: a bright sky" there). With ``seed`` and FITS files the reader
-processes are spawned: a script must call this under ``if __name__ == "__main__":``.
+    written); the pedestal events of a chunk the model does not cover are not used: a bright night can have none left (``RuntimeError``; see "Limit: a bright sky" there). With ``seed`` and FITS files the reader
+    processes are spawned: a script must call this under ``if __name__ == "__main__":``.
 
     ``loop_gammas``: when the gammas run out before the pedestal events, start again from the first gamma, on the next pedestal events, until the pedestals run out (without ``seed``: the end of the
     merge, not an error, once at least one pass over the gammas is done) or ``max_events`` is reached (required with ``seed``, whose pool never runs out: ``ValueError`` otherwise). A gamma is written in ALL its orientations or not at all: the one the pedestals run out on is dropped (``max_events`` alone can still cut a gamma). A file listed twice in ``simtel_files`` or ``real_files`` is refused.

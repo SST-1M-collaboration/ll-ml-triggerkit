@@ -8,11 +8,12 @@ event for every step instead of reading files.
 
 .. warning::
 
-   **Protons and muons have known gaps.** They are validated on what the trigger sees and by a training test, but not everywhere: big synthetic
-   protons (above ~200-300 p.e.) are too spread and a network can tell them from simulated ones; faint synthetic muons (12-30 p.e.) are less
-   ring-like than simulated ones. Read the table below and the docstrings of :mod:`triggerkit.synthetic.protons` and
-   :mod:`triggerkit.synthetic.muons` before using them. Creating a :class:`~triggerkit.synthetic.ProtonGenerator` or a
-   :class:`~triggerkit.synthetic.MuonGenerator` emits a :class:`~triggerkit.synthetic.KnownGapsWarning` that says the same.
+   **Protons have known gaps, muons a smaller one.** Both are validated on what the trigger sees and by a training test. Big synthetic protons
+   (above ~200-300 p.e.) are too spread and a network can tell them from simulated ones. The muons are realistic overall: the network finds nothing
+   that tells them from simulated ones; the gap that matters is the faint muons (12-30 p.e., 3 muons in 10), less ring-like than simulated ones.
+   Read the table below and the docstrings of :mod:`triggerkit.synthetic.protons` and :mod:`triggerkit.synthetic.muons` before using them. Creating
+   a :class:`~triggerkit.synthetic.ProtonGenerator` or a :class:`~triggerkit.synthetic.MuonGenerator` emits a
+   :class:`~triggerkit.synthetic.KnownGapsWarning` that says the same.
 
 One event in five lines
 -----------------------

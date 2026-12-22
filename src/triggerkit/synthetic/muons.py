@@ -3,7 +3,7 @@ electronics of the gammas.
 
 .. warning::
 
-   KNOWN GAPS (law of 2026-12-08, checked against simulated muons never used by the fit). Validated: what the trigger sees (brightest patch7 in
+   REALISTIC OVERALL, WITH A KNOWN GAP ON THE FAINT MUONS (law of 2026-12-08, checked against simulated muons never used by the fit). Validated: what the trigger sees (brightest patch7 in
    p.e. and in ADC, patches >= 1 and >= 3 p.e., brightest patch) agrees within a few % from 12 to > 200 p.e., and a hex CNN trained to reject
    these muons rejects the SIMULATED test muons as well as the same network trained on simulated muons (AUC gamma vs muon 0.707 against 0.710,
    muons passing the cut at 1 % of the NSB 0.131 against 0.124); the network finds nothing that tells synthetic muons from simulated ones overall
@@ -25,14 +25,14 @@ Measured on the muon production (:func:`triggerkit.synthetic.measure.measure_muo
 * the true impact of the files is the one of the INITIAL muon direction: multiple scattering moves the muons by about a metre below ~100 GeV, so the
   impact the image shows is taken from the image: rho (impact / mirror radius) of the azimuth fit (ctapipe RingGaussian model);
 * below ~15 GeV the light is not the one of the chord model, so the light comes from the law, not from a light-yield formula;
-* 43 % of the images are short ARCS of the ring of a muon passing far from the mirror, on which a circle fit is meaningless: rho, the mean radius
-  and the radial spread of the light are measured around the KNOWN circle (centre = camera map of the true direction, radius = Cherenkov radius of
+* most muons pass outside the mirror (rho > 1) and give an ARC of their ring; 43 % of the images are arcs so short that a circle fit is
+  meaningless (it fails, or gives a radius below 5 cm for a ring of 8-11 cm). So rho, the mean radius and the radial spread of the light are measured around the KNOWN circle (centre = camera map of the true direction, radius = Cherenkov radius of
   the true energy), with the share f_vis of the ring light that falls in the camera.
 
 The law (:meth:`MuonLaw.fit`):
 
 * population: n_pe (the true p.e. in the camera) from its quantile function; given n_pe, a Gaussian copula (24 nodes, 12-800 p.e.) of (log E,
-  offset = |(lon, lat)|, rho, cos(phi0 - azimuth of the ring centre), mean radius of the light / Cherenkov radius, radial spread of the light,
+  offset = the angle to the optical axis, ``hypot(lon, lat)``, rho, cos(phi0 - azimuth of the ring centre), mean radius of the light / Cherenkov radius, radial spread of the light,
   f_vis); the radial spread = the fitted width of a clean ring (>= 15 ring pixels), otherwise the rms around the known circle with the pixel size
   and the centring error removed; the azimuth of the offset and the sign of phi0 - azimuth are uniform;
 * ring: eta, dE from a robust fit of the radius on clean rings;
@@ -40,7 +40,7 @@ The law (:meth:`MuonLaw.fit`):
   events whose median sample is not the most common one.
 
 A draw: the population numbers, the ring (centre, radius = ratio x Cherenkov radius, orientation phi0; position and orientation drawn again, up to
-20 times, until the ring is at most VIS_MARGIN less visible than its f_vis), then p.e. along the whole ring (azimuth from the chord density of rho,
+20 times, until the ring is at most VIS_MARGIN less visible than its f_vis; if none of the 20 is, a new muon is drawn), then p.e. along the whole ring (azimuth from the chord density of rho,
 an isotropic Gaussian blur of the spread), the ones outside the camera dropped, until n_pe are in the camera; events that cannot place N_MIN p.e. in
 the camera are drawn again. Then the electronics of :class:`~triggerkit.synthetic.gammas.ShowerGenerator`.
 
@@ -188,7 +188,7 @@ class MuonLaw:
         return law
 
     def sample_population(self, rng):
-        """dict of n_pe (in the camera) and COPULA_NAMES (energy in GeV instead of its log) of one muon: n_pe from its quantile function, the
+        """dict of ``npe`` (n_pe, in the camera) and COPULA_NAMES (energy in GeV instead of its log) of one muon: n_pe from its quantile function, the
         others from the copula given n_pe."""
         npe = float(np.interp(rng.random(), LEVELS, self.npe_quantiles))
         x = dict(zip(COPULA_NAMES, self.population.sample(npe, rng)[0]))
@@ -214,8 +214,9 @@ class MuonGenerator(ShowerGenerator):
         return np.interp(self.rng.random(m), self._cdf_cache[key], edges)
 
     def event(self, t0=None):
-        """``(signal (432, 82) float32 ADC, true_image (432,) int32, info dict)`` of one synthetic muon. ``info``: n_pe, energy (GeV), offset (rad),
-        rho, phi0, the ring centre ``cx``, ``cy``, radius and spread (cm), and every p.e. (``pixel``, ``time``, ``amplitude``).
+        """``(signal (432, 82) float32 ADC, true_image (432,) int32, info dict)`` of one synthetic muon. ``info``: ``npe`` (p.e. in the camera),
+        ``energy`` (GeV), ``offset`` (rad), ``rho`` (impact / mirror radius), ``phi0`` (rad), the ring centre ``cx``, ``cy``, ``radius`` and ``spread``
+        (cm), and every p.e. (``pixel``, ``time``, ``amplitude``).
 
         ``t0``: where the event is in the 82 samples. None (default): drawn by the law, as in the production (median start of the p.e. around
         sample 19.5, 5-95 % 19.0-19.9). A number: all the p.e. moved together so that the median of their start times is ``t0`` (samples, may be

@@ -25,7 +25,7 @@ the simulated protons: islands = connected groups of pixels >= PIXEL_MIN p.e. ho
   spread, the median start time of the diffuse light - t0 and its rms): a Gaussian copula (:class:`~triggerkit.synthetic.copula.ConditionalCopula`);
   K is rounded to an integer; an event without diffuse light on a patch without island pixels takes the diffuse timing of an event of about the
   same n_pe;
-* given n_pe, each satellite (share of n_pe in it, centroid u and |v| in the main frame, size, time offset): a copula of the same kind per rank
+* given n_pe, each satellite (share of n_pe in it, centroid ``u`` and ``abs(v)`` in the main frame, size, time offset): a copula of the same kind per rank
   group (2nd island, 3rd, 4th and further);
 * the diffuse light: pooled 2D histogram of its position in the main frame per n_pe bin; its start times = t0 + the event's median diffuse time
   (copula) + a draw from the pooled histogram of (t - t0 - median) of its n_pe bin and of its distance to the main island (the diffuse light near
@@ -301,8 +301,9 @@ class ProtonGenerator(ShowerGenerator):
         return self._finish([part], dict(n_islands=0, diffuse=len(part[0]), main=0, sat_counts=[]), t0)
 
     def event(self, t0=None):
-        """``(signal (432, 82) float32 ADC, true_image (432,) int32, info dict)`` of one synthetic proton. ``info``: n_pe, the number of islands
-        drawn, the p.e. of the main island, of each satellite (``sat_counts``) and of the diffuse light, and every p.e. (``pixel``, ``time``,
+        """``(signal (432, 82) float32 ADC, true_image (432,) int32, info dict)`` of one synthetic proton. ``info``: ``npe`` (p.e. in the camera),
+        ``n_islands`` (islands drawn), the p.e. of the main island (``main``), of each satellite (``sat_counts``) and of the diffuse light
+        (``diffuse``), and every p.e. (``pixel``, ``time``,
         ``amplitude``; the islands first, then the diffuse light).
 
         ``t0``: where the event is in the 82 samples. None (default): drawn by the law, as in the production (median start of the p.e. around

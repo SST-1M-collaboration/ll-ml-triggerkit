@@ -22,7 +22,7 @@ poetry install -E viewer          # + pyqtgraph, PyQt5: the simtel viewer (`trig
 TensorFlow. Under JAX the fixed-point arithmetic (a stage with `quantize_step`) needs `jax.config.update("jax_enable_x64", True)`. Under PyTorch Keras does not compile the model: a training is several
 times slower. A script written for the TensorFlow-only versions keeps running under the TensorFlow backend: see "Keras backend" in the installation page of the docs.
 
-sst1mpipe (git tag `v0.32.0a2`, not on PyPI) is a core dependency: it reads the real SST-1M files (`*.fits.fz`), and its camera matrices and trigger emulator are the numpy
+sst1mpipe (`0.32.0b1`, on PyPI) is a core dependency: it reads the real SST-1M files (`*.fits.fz`), and its camera matrices and trigger emulator are the numpy
 FADC, patch7 and TDSCAN of triggerkit (the Keras stages are triggerkit's own). It brings ctapipe 0.32 and protozfits; `import triggerkit` loads protozfits with
 `RTLD_DEEPBIND`, otherwise TensorFlow imported before it segfaults (see `triggerkit._load_protozfits`).
 

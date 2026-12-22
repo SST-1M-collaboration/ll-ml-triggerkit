@@ -60,7 +60,7 @@ The commands ``triggerkit-convert``, ``triggerkit-merge``, ``triggerkit-viewer``
 that adds one, install again (``pip install -e .``), or run the module: ``python -m triggerkit.tools.convert``,
 ``python -m triggerkit.tools.merge``, ``python -m triggerkit.viewer``, ``python -m triggerkit.realdata.report``.
 
-sst1mpipe (git tag ``v0.32.0a2``, not on PyPI) is a core dependency: it reads the real files, and its camera matrices and trigger emulator are the numpy FADC, patch7 and TDSCAN of the package. It brings ctapipe 0.32 and protozfits; ``import triggerkit`` loads protozfits with ``RTLD_DEEPBIND``, otherwise TensorFlow imported before it segfaults (the TensorFlow backend).
+sst1mpipe (``0.32.0b1``, on PyPI) is a core dependency: it reads the real files, and its camera matrices and trigger emulator are the numpy FADC, patch7 and TDSCAN of the package. It brings ctapipe 0.32 and protozfits; ``import triggerkit`` loads protozfits with ``RTLD_DEEPBIND``, otherwise TensorFlow imported before it segfaults (the TensorFlow backend).
 The ``triggerkit-*`` commands of this documentation are those, typed with the package installed.
 
 On a GPU machine with the TensorFlow backend, add its CUDA libraries inside the environment: ``pip install "tensorflow[and-cuda]==2.20.0"``.

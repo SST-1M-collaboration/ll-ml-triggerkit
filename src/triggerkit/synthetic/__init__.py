@@ -3,7 +3,7 @@ from the sim_telarray recipe, without running CORSIKA or sim_telarray.
 
 * :mod:`~triggerkit.synthetic.gammas`: :class:`GammaGenerator`, :class:`ShowerLaw`;
 * :mod:`~triggerkit.synthetic.protons`: :class:`ProtonGenerator`, :class:`ProtonLaw` (KNOWN GAPS, see the module);
-* :mod:`~triggerkit.synthetic.muons`: :class:`MuonGenerator`, :class:`MuonLaw` (KNOWN GAPS, see the module);
+* :mod:`~triggerkit.synthetic.muons`: :class:`MuonGenerator`, :class:`MuonLaw` (realistic overall, known gap on the faint muons, see the module);
 * :mod:`~triggerkit.synthetic.nsb`: :class:`NsbGenerator`, the sim_telarray configuration (one NSB level);
 * :mod:`~triggerkit.synthetic.nsb_real`: :class:`RealNsbGenerator`, the NSB of the real camera at any level, tuned on real pedestal events
   (good for training, to be used with caution: see the module);

@@ -87,7 +87,7 @@ def measure_gammas(files):
 
     Per event: core = robust ellipse (seed at the pixel with the largest charge in its 7-pixel neighbourhood, then 4 iterations of the moments of the
     pixels within Mahalanobis d^2 < CUT of the current ellipse): n_core (charge inside / fraction of a Gaussian inside the cut, in p.e. of
-    ``true_image``), cx, cy, length, width (corrected for the cut and the pixel size), psi, |skew| along the major axis; time from ``pe_count`` on the
+    ``true_image``), cx, cy, length, width (corrected for the cut and the pixel size), psi, ``abs(skew)`` along the major axis; time from ``pe_count`` on the
     core patches: t = t0 + grad x u (u oriented towards the tail of the core), sig_t = rms of the residuals. Pooled per n_pe bin: the halo (charge
     outside the cut) distance to the core centre (halo_r), position in the frame of the core (halo_uv), start time - t0 (halo_dt). Also the mean
     response of a patch to one p.e. starting in sample s (``true_signal_r0_alpha`` at s - 2 .. s + 20, from patches with a single p.e.): ``kernel``."""

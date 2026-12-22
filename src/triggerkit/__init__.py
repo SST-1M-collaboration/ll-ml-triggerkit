@@ -10,7 +10,7 @@ import os
 import sys
 import warnings
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 #: the modules with compiled extensions that ``import protozfits`` imports (protozfits 2.13: its ``__init__``, ``anyarray`` and ``*_pb2`` modules)
 _PROTOZFITS_IMPORTS = ("numpy", "astropy.io.fits", "google.protobuf.message", "google.protobuf.descriptor_pool", "google.protobuf.symbol_database",

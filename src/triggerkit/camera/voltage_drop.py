@@ -19,7 +19,7 @@ voltage drop: it is put in by tuning the camera for a level). Before it is added
 
 Out of the range of the model
 -----------------------------
-The spline of a telescope is defined up to a variance (74.2 ADC² for telescope 21, 339.9 for telescope 22: ``SiPMVoltageDropModel.variance_range``). sst1mpipe 0.32.0a2 EXTRAPOLATES above it, down
+The spline of a telescope is defined up to a variance (74.2 ADC² for telescope 21, 339.9 for telescope 22: ``SiPMVoltageDropModel.variance_range``). sst1mpipe (0.32.0a2, 0.32.0b1) EXTRAPOLATES above it, down
 to negative charge drops (telescope 21: -0.49 at 80 ADC²); here the charge drop is NaN there (:func:`charge_drop`), and a chunk with such a pixel is NOT USED at all (:func:`chunks_of`): neither for
 the merge nor as noise alone. A pixel the camera flagged without data in every event of the chunk has no variance: it gets no signal in the merge anyway, and does not make the chunk unusable.
 
