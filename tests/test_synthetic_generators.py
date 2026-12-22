@@ -217,3 +217,24 @@ def test_measure_and_fit_on_real_files(tmp_path):
         law.save(tmp_path / "law.npz")
         signal, true_image, info = quiet(cls, law=type(law).load(tmp_path / "law.npz"), seed=0).event()
         assert true_image.sum() == info["npe"] >= 12
+
+
+@pytest.mark.parametrize("cls", [GammaGenerator, ProtonGenerator, MuonGenerator])
+def test_nsb_mhz_scales_the_signal_by_the_voltage_drop_and_nothing_else(cls):
+    from triggerkit.camera.voltage_drop import charge_drop_at_rate
+    plain, at_law, moon = (quiet(cls, seed=5) for _ in range(3))
+    k = charge_drop_at_rate(22, 1000) / charge_drop_at_rate(22, 300)
+    assert 0.85 < k < 0.92
+    for _ in range(20):
+        s, image, info = plain.event()
+        s300, _, _ = at_law.event(nsb_mhz=300)
+        s1000, image1000, info1000 = moon.event(nsb_mhz=1000)
+        assert np.array_equal(s, s300)                            # the level of the laws: unchanged, bit for bit
+        np.testing.assert_allclose(s1000, k * s, rtol=1e-5, atol=1e-6)
+        assert s1000.dtype == np.float32 and np.array_equal(image, image1000)
+        assert info.keys() == info1000.keys() and all(np.array_equal(info[key], info1000[key]) for key in info)
+
+
+def test_nsb_mhz_out_of_the_voltage_drop_model_is_refused():
+    with pytest.raises(ValueError, match="covers"):
+        GammaGenerator(seed=1).event(nsb_mhz=50_000)

@@ -272,15 +272,15 @@ class ProtonGenerator(ShowerGenerator):
             pixel, time, amp = np.r_[pixel[keep], p2], np.r_[time[keep], t2], np.r_[amp[keep], self._amp(len(p2))]
         return pixel, time, amp
 
-    def _finish(self, parts, info, t0):
+    def _finish(self, parts, info, t0, nsb_mhz):
         pixel = np.concatenate([p for p, _, _ in parts])
         time = self._place(np.concatenate([t for _, t, _ in parts]), t0)
         amplitude = np.concatenate([a for _, _, a in parts])
         signal, true_image = self.electronics(pixel, time, amplitude)
         info.update(npe=len(pixel), pixel=pixel, time=time, amplitude=amplitude)
-        return signal.astype(np.float32), true_image, info
+        return self._at_nsb(signal, nsb_mhz), true_image, info
 
-    def _no_island(self, n, t_main, t0):
+    def _no_island(self, n, t_main, t0, nsb_mhz):
         """An image without any island: its n p.e. from the pooled histograms of such images, around a centre uniform over the camera."""
         law, rng = self.law, self.rng
         npe_bin = int(np.searchsorted(law.npe_bins, n, side="right") - 1)
@@ -298,22 +298,25 @@ class ProtonGenerator(ShowerGenerator):
         self._drawn = []
         none = np.zeros(len(self.pixels), bool)
         part = self._diffuse(draw, n, np.zeros(len(self.pixels)), none)
-        return self._finish([part], dict(n_islands=0, diffuse=len(part[0]), main=0, sat_counts=[]), t0)
+        return self._finish([part], dict(n_islands=0, diffuse=len(part[0]), main=0, sat_counts=[]), t0, nsb_mhz)
 
-    def event(self, t0=None):
+    def event(self, t0=None, nsb_mhz=None):
         """``(signal (432, 82) float32 ADC, true_image (432,) int32, info dict)`` of one synthetic proton. ``info``: ``npe`` (p.e. in the camera),
         ``n_islands`` (islands drawn), the p.e. of the main island (``main``), of each satellite (``sat_counts``) and of the diffuse light
-        (``diffuse``), and every p.e. (``pixel``, ``time``,
-        ``amplitude``; the islands first, then the diffuse light).
+        (``diffuse``), and every p.e. (``pixel``, ``time``, ``amplitude``; the islands first, then the diffuse light).
 
         ``t0``: where the event is in the 82 samples. None (default): drawn by the law, as in the production (median start of the p.e. around
         sample 19.0, 5-95 % 15.7-21.7). A number: all the p.e. moved together so that the median of their start times is ``t0`` (samples, may be
-        fractional), the delays inside the shower kept as drawn; what falls outside 0-81 is cut."""
+        fractional), the delays inside the shower kept as drawn; what falls outside 0-81 is cut.
+
+        ``nsb_mhz``: the NSB of the sky the event is for, in MHz (sst1mpipe convention, the number given to ``RealNsbGenerator``): the signal is
+        multiplied by :func:`~triggerkit.synthetic.gammas.voltage_drop_factor`. None (default): the signal as the law gives it, right for 300 MHz.
+        ``true_image`` and ``info`` do not change."""
         law, rng = self.law, self.rng
         n = law.sample_npe(rng)
         e = dict(zip(EVENT_NAMES, law.event.sample(n, rng)[0]))
         if rng.random() < np.interp(np.log(n), np.log(NODES), law.p_none):
-            return self._no_island(n, e["t0"], t0)
+            return self._no_island(n, e["t0"], t0, nsb_mhz)
         k = max(int(round(e["n_islands"])), 1)
         sats = []
         for rank in range(1, k):
@@ -389,4 +392,4 @@ class ProtonGenerator(ShowerGenerator):
         occupied = np.zeros(len(self.pixels), bool)                  # the island pixels: no diffuse p.e. there
         occupied[np.concatenate([pp for pp, _, _ in parts])] = True
         dpart = self._diffuse(diffuse_draw, budget, q_isl, occupied)
-        return self._finish(parts + [dpart], dict(n_islands=k, diffuse=len(dpart[0]), main=len(parts[0][0]), sat_counts=[len(x[0]) for x in parts[1:]]), t0)
+        return self._finish(parts + [dpart], dict(n_islands=k, diffuse=len(dpart[0]), main=len(parts[0][0]), sat_counts=[len(x[0]) for x in parts[1:]]), t0, nsb_mhz)

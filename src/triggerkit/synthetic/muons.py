@@ -3,11 +3,11 @@ electronics of the gammas.
 
 .. warning::
 
-   REALISTIC OVERALL, WITH A KNOWN GAP ON THE FAINT MUONS (law of 2026-12-08, checked against simulated muons never used by the fit). Validated: what the trigger sees (brightest patch7 in
-   p.e. and in ADC, patches >= 1 and >= 3 p.e., brightest patch) agrees within a few % from 12 to > 200 p.e., and a hex CNN trained to reject
-   these muons rejects the SIMULATED test muons as well as the same network trained on simulated muons (AUC gamma vs muon 0.707 against 0.710,
-   muons passing the cut at 1 % of the NSB 0.131 against 0.124); the network finds nothing that tells synthetic muons from simulated ones overall
-   (AUC 0.704 on synthetic against 0.707 on simulated). Not reproduced:
+   REALISTIC OVERALL, WITH A KNOWN GAP ON THE FAINT MUONS (law of 2026-12-08, checked against simulated muons never used by the fit). Validated: what
+   the trigger sees (brightest patch7 in p.e. and in ADC, patches >= 1 and >= 3 p.e., brightest patch) agrees within a few % from 12 to > 200 p.e.,
+   and a hex CNN trained to reject these muons rejects the SIMULATED test muons as well as the same network trained on simulated muons (AUC gamma vs
+   muon 0.707 against 0.710, muons passing the cut at 1 % of the NSB 0.131 against 0.124); the network finds nothing that tells synthetic muons from
+   simulated ones overall (AUC 0.704 on synthetic against 0.707 on simulated). Not reproduced:
 
    * the faint muons (12-30 p.e.) are less ring-like than the simulated ones: too many images on which no ring can be fitted at 20-50 p.e. (26 %
      against 16 % at 20-30 p.e.), and the network trained on them rejects simulated muons of 12-30 p.e. less well (AUC 0.33 / 0.44 against
@@ -25,24 +25,25 @@ Measured on the muon production (:func:`triggerkit.synthetic.measure.measure_muo
 * the true impact of the files is the one of the INITIAL muon direction: multiple scattering moves the muons by about a metre below ~100 GeV, so the
   impact the image shows is taken from the image: rho (impact / mirror radius) of the azimuth fit (ctapipe RingGaussian model);
 * below ~15 GeV the light is not the one of the chord model, so the light comes from the law, not from a light-yield formula;
-* most muons pass outside the mirror (rho > 1) and give an ARC of their ring; 43 % of the images are arcs so short that a circle fit is
-  meaningless (it fails, or gives a radius below 5 cm for a ring of 8-11 cm). So rho, the mean radius and the radial spread of the light are measured around the KNOWN circle (centre = camera map of the true direction, radius = Cherenkov radius of
-  the true energy), with the share f_vis of the ring light that falls in the camera.
+* most muons pass outside the mirror (rho > 1) and give an ARC of their ring; 43 % of the images are arcs so short that a circle fit is meaningless
+  (it fails, or gives a radius below 5 cm for a ring of 8-11 cm). So rho, the mean radius and the radial spread of the light are measured around the
+  KNOWN circle (centre = camera map of the true direction, radius = Cherenkov radius of the true energy), with the share f_vis of the ring light that
+  falls in the camera.
 
 The law (:meth:`MuonLaw.fit`):
 
-* population: n_pe (the true p.e. in the camera) from its quantile function; given n_pe, a Gaussian copula (24 nodes, 12-800 p.e.) of (log E,
-  offset = the angle to the optical axis, ``hypot(lon, lat)``, rho, cos(phi0 - azimuth of the ring centre), mean radius of the light / Cherenkov radius, radial spread of the light,
-  f_vis); the radial spread = the fitted width of a clean ring (>= 15 ring pixels), otherwise the rms around the known circle with the pixel size
-  and the centring error removed; the azimuth of the offset and the sign of phi0 - azimuth are uniform;
+* population: n_pe (the true p.e. in the camera) from its quantile function; given n_pe, a Gaussian copula (24 nodes, 12-800 p.e.) of (log E, offset =
+  the angle to the optical axis, ``hypot(lon, lat)``, rho, cos(phi0 - azimuth of the ring centre), mean radius of the light / Cherenkov radius, radial
+  spread of the light, f_vis); the radial spread = the fitted width of a clean ring (>= 15 ring pixels), otherwise the rms around the known circle
+  with the pixel size and the centring error removed; the azimuth of the offset and the sign of phi0 - azimuth are uniform;
 * ring: eta, dE from a robust fit of the radius on clean rings;
 * time: every p.e. starts at t_event + N(0, s_p), t_event = t_centre + N(0, s_e), fitted on the share of p.e. in the median sample and the share of
   events whose median sample is not the most common one.
 
-A draw: the population numbers, the ring (centre, radius = ratio x Cherenkov radius, orientation phi0; position and orientation drawn again, up to
-20 times, until the ring is at most VIS_MARGIN less visible than its f_vis; if none of the 20 is, a new muon is drawn), then p.e. along the whole ring (azimuth from the chord density of rho,
-an isotropic Gaussian blur of the spread), the ones outside the camera dropped, until n_pe are in the camera; events that cannot place N_MIN p.e. in
-the camera are drawn again. Then the electronics of :class:`~triggerkit.synthetic.gammas.ShowerGenerator`.
+A draw: the population numbers, the ring (centre, radius = ratio x Cherenkov radius, orientation phi0; position and orientation drawn again, up to 20
+times, until the ring is at most VIS_MARGIN less visible than its f_vis; if none of the 20 is, a new muon is drawn), then p.e. along the whole ring
+(azimuth from the chord density of rho, an isotropic Gaussian blur of the spread), the ones outside the camera dropped, until n_pe are in the camera;
+events that cannot place N_MIN p.e. in the camera are drawn again. Then the electronics of :class:`~triggerkit.synthetic.gammas.ShowerGenerator`.
 
 Fitted on: muon files 0-69 of ``dataset_hdf5_v1`` (sim_telarray primary id 2, 4 GeV - 1 TeV, viewcone 0-6 deg, impact <= 3 m, the events
 that production wrote, all with >= 12 p.e.: whatever selected them is part of the law).
@@ -213,14 +214,18 @@ class MuonGenerator(ShowerGenerator):
         edges = np.r_[_AZ - np.pi / 720, np.pi]
         return np.interp(self.rng.random(m), self._cdf_cache[key], edges)
 
-    def event(self, t0=None):
+    def event(self, t0=None, nsb_mhz=None):
         """``(signal (432, 82) float32 ADC, true_image (432,) int32, info dict)`` of one synthetic muon. ``info``: ``npe`` (p.e. in the camera),
         ``energy`` (GeV), ``offset`` (rad), ``rho`` (impact / mirror radius), ``phi0`` (rad), the ring centre ``cx``, ``cy``, ``radius`` and ``spread``
         (cm), and every p.e. (``pixel``, ``time``, ``amplitude``).
 
         ``t0``: where the event is in the 82 samples. None (default): drawn by the law, as in the production (median start of the p.e. around
         sample 19.5, 5-95 % 19.0-19.9). A number: all the p.e. moved together so that the median of their start times is ``t0`` (samples, may be
-        fractional), the delays between the p.e. kept as drawn; what falls outside 0-81 is cut."""
+        fractional), the delays between the p.e. kept as drawn; what falls outside 0-81 is cut.
+
+        ``nsb_mhz``: the NSB of the sky the event is for, in MHz (sst1mpipe convention, the number given to ``RealNsbGenerator``): the signal is
+        multiplied by :func:`~triggerkit.synthetic.gammas.voltage_drop_factor`. None (default): the signal as the law gives it, right for 300 MHz.
+        ``true_image`` and ``info`` do not change."""
         law, rng = self.law, self.rng
         while True:
             x = law.sample_population(rng)
@@ -249,5 +254,5 @@ class MuonGenerator(ShowerGenerator):
             time = self._place(time, t0)
             amplitude = self._amp(len(pixel))
             signal, true_image = self.electronics(pixel, time, amplitude)
-            return signal.astype(np.float32), true_image, dict(npe=len(pixel), energy=x["energy"], offset=x["offset"], rho=rho, phi0=phi0, cx=cx,
+            return self._at_nsb(signal, nsb_mhz), true_image, dict(npe=len(pixel), energy=x["energy"], offset=x["offset"], rho=rho, phi0=phi0, cx=cx,
                                                                cy=cy, radius=radius, spread=spread, pixel=pixel, time=time, amplitude=amplitude)

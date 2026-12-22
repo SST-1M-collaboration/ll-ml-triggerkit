@@ -2,19 +2,19 @@
 
 .. warning::
 
-   Good for TRAINING, to be used with caution for anything else. The generator is tuned on real pedestal events of ONE telescope (SST1M2, tel 22)
-   on 12 nights of 2026, and what was checked is what the trigger sees (FADC output, patch7 and TDSCAN thresholds, VALIDATION below): the
-   thresholds at 50 kHz are within 1-2 % on average from 100 to 4000 MHz. Do not use it to quote a trigger rate or a threshold of the real instrument: measure those on real pedestal
-   events. Known gaps are listed below (KNOWN GAPS). A :class:`~triggerkit.synthetic.gammas.KnownGapsWarning` repeats this when a
+   Good for TRAINING, to be used with caution for anything else. The generator is tuned on real pedestal events of ONE telescope (SST1M2, tel 22) on
+   12 nights of 2026, and what was checked is what the trigger sees (FADC output, patch7 and TDSCAN thresholds, VALIDATION below): the thresholds at
+   50 kHz are within 1-2 % on average from 100 to 4000 MHz. Do not use it to quote a trigger rate or a threshold of the real instrument: measure those
+   on real pedestal events. Known gaps are listed below (KNOWN GAPS). A :class:`~triggerkit.synthetic.gammas.KnownGapsWarning` repeats this when a
    :class:`RealNsbGenerator` is created.
 
 :class:`~triggerkit.synthetic.nsb.NsbGenerator` is the sim_telarray configuration (one NSB level, a uniform camera, no voltage drop). This
 module starts from the same recipe and replaces, one by one, what the real pedestals contradicted. It was written from scratch in December
 2026 (``digicam-tdscan-triggering/python-reference/nsb_generator_v2``, model v3) against a bench of real events.
 
-THE NSB LEVEL is given in MHz in the sst1mpipe convention (``RealNsbGenerator(nsb_mhz)``): the value sst1mpipe's
-``SiPMVoltageDropModel.nsb_rate`` gives for the variance of the pedestal events, the number written in the monitoring of a real run. It is NOT
-the p.e. rate of sim_telarray (about 2.4 times lower for the same events): ``self.rate`` holds that one, in p.e./ns per pixel.
+THE NSB LEVEL is given in MHz in the sst1mpipe convention (``RealNsbGenerator(nsb_mhz)``): the value sst1mpipe's ``SiPMVoltageDropModel.nsb_rate``
+gives for the variance of the pedestal events, the number written in the monitoring of a real run. It is NOT the p.e. rate of sim_telarray (for the
+same events 2.3 to 2.5 times lower up to 1000 MHz, 1.8 at 1958 MHz): ``self.rate`` holds that one, in p.e./ns per pixel.
 
 RECIPE, per pixel and per event:
 
@@ -48,7 +48,8 @@ the large samples. A PATTERN is:
 * a pedestal per pixel.
 
 OUTPUT: the SIGNED patch sums ``(432, n_samples)`` int16 before the clip to [0, 255], as :class:`~triggerkit.synthetic.nsb.NsbGenerator`: add
-a shower signal, round and clip to get an ``r0alpha``. :meth:`RealNsbGenerator.r0_events` gives the raw r0 (ADC of the 1296 pixels and
+a shower signal, round and clip to get an ``r0alpha``. The signal of the shower generators has the voltage drop of a 300 MHz sky: give them the
+same level, ``GammaGenerator().event(nsb_mhz=nsb_mhz)``. :meth:`RealNsbGenerator.r0_events` gives the raw r0 (ADC of the 1296 pixels and
 the DigiCam baseline, as a real r0 file); :meth:`RealNsbGenerator.pixel_events` gives the pixels before the patch sum.
 
 VALIDATION (2026-12-14). A bench of real pedestal events of tel 22: 12 nights of 2026 grouped by variance into 80 targets from 101 to 3967 MHz

@@ -11,7 +11,8 @@ For each of the 1296 pixels (``sim_signal.c``, REVISED_NSB_HANDLING, and ``SST1M
   sum is 1.51 with a spread of 0.67 between patches).
 
 Then the FADC: the 3 pixels of each patch are summed. The output is the SIGNED patch sums ``(432, 82)`` int16 before the clip to [0, 255]: add a
-shower signal (:mod:`triggerkit.synthetic.gammas`, ``protons``, ``muons``), round and clip to get an ``r0alpha``.
+shower signal (:mod:`triggerkit.synthetic.gammas`, ``protons``, ``muons``), round and clip to get an ``r0alpha``. The showers have the voltage drop of
+a 300 MHz sky, the level of this configuration: with another ``rate`` give them ``event(nsb_mhz=...)``.
 
 The efficiency, gain and constant of the pixels are a PATTERN: sim_telarray draws them once per run. Call :meth:`NsbGenerator.new_pattern` every
 PATTERN_EVENTS events (2000, the trainings of 2026-12) to get many runs in one stream; :meth:`NsbGenerator.event` alone never changes it.
@@ -36,13 +37,14 @@ r)``, G0 = 1.026, K = 0.384 ns. The law was fitted (2026-12-10) on 16 windows of
 2.2 p.e./ns: in each window the rate and the gain were fitted on the per-pixel variance and skewness of the real signal. sst1mpipe's
 ``gain_drop_th`` (85 fF x 2.4 kOhm) has K = 0.204 ns: the measured gain falls about twice as fast.
 Validation (same 16 windows, leave-one-out: each window against the law fitted on the 15 others, one rate for all pixels, the pixel draws of the
-recipe): thresholds at 50 kHz within +-3 % of the real ones from 0.22 to 1.4 p.e./ns, except one window at 1.17 p.e./ns (patch7 +7.6 %,
-TDSCAN +3.4 %; the law is 5 % above the gain of that window); at 2.2 p.e./ns patch7 -2.0 %, TDSCAN -3.7 %. Known gap: BELOW ~0.2 p.e./ns the TDSCAN threshold is 4-6 % LOWER than the real
-one (patch7 within 3 %); part of it is the non-uniformity of the real camera (stars, pixel differences: with the measured per-pixel rates the
-gap is 2-4 %). Outside 0.06-2.2 p.e./ns the law is extrapolated. For the NSB of the real camera prefer
-:class:`triggerkit.synthetic.nsb_real.RealNsbGenerator` (2026-12-14): it has the pixel patterns, the pulse tail and the baseline subtraction of
-the real camera, and closes most of this gap. The rate convention: the p.e. rate of
-sim_telarray, about 2.7 times below the NSB that sst1mpipe gives for the same real data (not understood yet): quote which one you use.
+recipe): thresholds at 50 kHz within +-3 % of the real ones from 0.22 to 1.4 p.e./ns, except one window at 1.17 p.e./ns (patch7 +7.6 %, TDSCAN +3.4 %;
+the law is 5 % above the gain of that window); at 2.2 p.e./ns patch7 -2.0 %, TDSCAN -3.7 %. Known gap: BELOW ~0.2 p.e./ns the TDSCAN threshold is 4-6
+% LOWER than the real one (patch7 within 3 %); part of it is the non-uniformity of the real camera (stars, pixel differences: with the measured
+per-pixel rates the gap is 2-4 %). Outside 0.06-2.2 p.e./ns the law is extrapolated. For the NSB of the real camera prefer
+:class:`triggerkit.synthetic.nsb_real.RealNsbGenerator` (2026-12-14): it has the pixel patterns, the pulse tail and the baseline subtraction of the
+real camera, and closes most of this gap. The rate convention: the p.e. rate of sim_telarray, below the NSB that sst1mpipe gives for the same real
+data (not understood yet): about 2.7 times in the 16 windows of this law; in the table of ``RealNsbGenerator``, another fit, 2.3 to 2.5 times up to
+1000 MHz and 1.8 at 1958 MHz. Quote which one you use.
 """
 import os
 

@@ -13,8 +13,9 @@ An event (:class:`GammaGenerator`):
    pulse template of sim_telarray placed and scaled on the measured mean response of a patch to one p.e. (:func:`calibrate_pulse`).
 
 The output is the signal ``(432, 82)`` in ADC BEFORE the FADC clip (the same thing as ``true_signal_r0_alpha`` of a converted simulation) and the
-p.e. per patch (``true_image``). Added to the signed patch sums of a noise event (:class:`triggerkit.synthetic.nsb.NsbGenerator`), rounded and
-clipped to [0, 255], it gives an ``r0alpha``.
+p.e. per patch (``true_image``). Added to the signed patch sums of a noise event (:class:`triggerkit.synthetic.nsb.NsbGenerator`), rounded and clipped
+to [0, 255], it gives an ``r0alpha``. The signal has the voltage drop of the production, a 300 MHz sky: for another level
+(:class:`triggerkit.synthetic.nsb_real.RealNsbGenerator`), ``event(nsb_mhz=...)`` scales it (:func:`voltage_drop_factor`).
 
 The law (:meth:`ShowerLaw.fit` on the measurements of :func:`triggerkit.synthetic.measure.measure_gammas`):
 
@@ -27,15 +28,17 @@ The law (:meth:`ShowerLaw.fit` on the measurements of :func:`triggerkit.syntheti
 Validation (2026-12-07, against the simulated gammas of ``dataset_hdf5_v1``, test files never used by the fit): the hex CNN of the full camera
 trained on an infinite stream of these gammas on synthetic NSB reaches, on the SIMULATED test set, 1.102 % efficiency at 50 kHz against 1.099 % for
 the same network trained on the simulated gammas (mean of 4 seeds; test AUC 77.1 %); per n_pe bin 4.6 / 11.2 / 27.9 / 52.5 / 75.8 / 95.5 % against
-4.5 / 11.3 / 28.1 / 52.7 / 75.3 / 94.3 % (12-16, 16-20, 20-30, 30-50, 50-100, 100-300 p.e.). One seed for the synthetic training; no known gap at that level.
+4.5 / 11.3 / 28.1 / 52.7 / 75.3 / 94.3 % (12-16, 16-20, 20-30, 30-50, 50-100, 100-300 p.e.). One seed for the synthetic training; no known gap at that
+level.
 
 Fitted on: the gamma files of ``dataset_hdf5_v1`` (zenith 20 deg, ATM 53, 82 samples) that are not in the statistics test list. The law describes
 the events that production wrote (>= 12 p.e. in the camera): whatever selected them is part of the law.
 
 Not modelled: the per-pixel gain spread (1.6 %), the rounding of each pixel to an integer before the sum, any correlation between the halo and the
-core axis.
+core axis. With ``nsb_mhz``, the voltage drop is one factor for the whole camera: the number of p.e. and the crosstalk do not change.
 """
 import os
+from functools import lru_cache
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -44,6 +47,7 @@ from triggerkit.camera import sst1m, true_signal
 from triggerkit.synthetic.copula import LEVELS, NODES
 
 N_SAMPLES = 82
+LAW_NSB_MHZ = 300.0         # the NSB the production of the laws was tuned for (NSBmed4, TEL2): its voltage drop is in the signal
 SPE_FILE = os.path.join(true_signal.DATA, "SST-1M_Borel_SPE_TEL2_NSB300.0.dat")
 PULSE_FILE = os.path.join(true_signal.DATA, "pulse_out_tel2.txt")
 LAW_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "gamma_law.npz")
@@ -319,6 +323,17 @@ class KnownGapsWarning(UserWarning):
     and the gaps. Silence it with ``warnings.filterwarnings("ignore", category=KnownGapsWarning)``."""
 
 
+@lru_cache(maxsize=1024)
+def voltage_drop_factor(nsb_mhz):
+    """What the signal of a synthetic shower is multiplied by for a sky of ``nsb_mhz`` (MHz per pixel, sst1mpipe convention): the charge drop of the
+    SiPMs of telescope 22 at this NSB over the one already in the laws, at ``LAW_NSB_MHZ``
+    (:func:`triggerkit.camera.voltage_drop.charge_drop_at_rate`). 1.035 at 100 MHz, 1 at 300, 0.889 at 1000, 0.754 at 2000. One factor for the whole
+    camera (``RealNoise`` has one per pixel); the signal is scaled, its p.e. are not thinned. It holds for the laws shipped with the package and for
+    any law fitted on a production tuned for 300 MHz. ``ValueError`` for an NSB the model does not cover."""
+    from triggerkit.camera.voltage_drop import charge_drop_at_rate
+    return charge_drop_at_rate(22, float(nsb_mhz)) / charge_drop_at_rate(22, LAW_NSB_MHZ)
+
+
 class ShowerGenerator:
     """What every synthetic shower shares: the camera, the pulse calibrated on ``law.kernel``, the single-p.e. spectrum, the drawing of p.e. inside
     the camera, the core ellipse and the electronics. ``seed``: anything ``numpy.random.default_rng`` takes; ``spe=False``: every p.e. has amplitude 1."""
@@ -375,6 +390,11 @@ class ShowerGenerator:
         """The start times moved together so that their median is ``t0`` (samples), the delays between the p.e. kept; unchanged if ``t0`` is None."""
         return time if t0 is None else time + (float(t0) - np.median(time))
 
+    @staticmethod
+    def _at_nsb(signal, nsb_mhz):
+        """``signal`` as float32, with the voltage drop of a sky of ``nsb_mhz`` (unchanged if None)."""
+        return (signal if nsb_mhz is None else signal * voltage_drop_factor(nsb_mhz)).astype(np.float32)
+
     def electronics(self, pixel, time, amplitude=None):
         """``(signal (432, 82) float64 ADC, true_image (432,) int32)`` of p.e. on ``pixel`` (indices) starting at ``time`` (samples): each adds
         amplitude (single-p.e. spectrum, mean 1, drawn here unless given) x pulse to its patch."""
@@ -416,14 +436,18 @@ class GammaGenerator(ShowerGenerator):
             v = -v
         return cx + u * np.cos(psi) - v * np.sin(psi), cy + u * np.sin(psi) + v * np.cos(psi), t
 
-    def event(self, t0=None):
+    def event(self, t0=None, nsb_mhz=None):
         """``(signal (432, 82) float32 ADC, true_image (432,) int32, info dict)`` of one synthetic gamma. ``info``: ``npe`` (p.e. in the camera), the
-        centre ``cx``, ``cy`` (cm), the orientation ``psi`` (rad), ``n_core`` (p.e. of the core), every p.e. (drawn position ``x``, ``y``, ``pixel``, start ``time`` in samples, ``amplitude``;
-        the core first, then the halo), the 7 numbers (``p_<name>``).
+        centre ``cx``, ``cy`` (cm), the orientation ``psi`` (rad), ``n_core`` (p.e. of the core), every p.e. (drawn position ``x``, ``y``, ``pixel``,
+        start ``time`` in samples, ``amplitude`` before the voltage drop; the core first, then the halo), the 7 numbers (``p_<name>``).
 
         ``t0``: where the event is in the 82 samples. None (default): drawn by the law, as in the production (median start of the p.e. around
         sample 19.5, 5-95 % 15.9-20.8). A number: all the p.e. moved together so that the median of their start times is ``t0`` (samples, may be
-        fractional), the delays inside the shower kept as drawn; the pulse of a p.e. lasts ~16 samples and what falls outside 0-81 is cut."""
+        fractional), the delays inside the shower kept as drawn; the pulse of a p.e. lasts ~16 samples and what falls outside 0-81 is cut.
+
+        ``nsb_mhz``: the NSB of the sky the event is for, in MHz (sst1mpipe convention, the number given to ``RealNsbGenerator``): the signal is
+        multiplied by :func:`~triggerkit.synthetic.gammas.voltage_drop_factor`. None (default): the signal as the law gives it, right for 300 MHz.
+        ``true_image`` and ``info`` do not change."""
         law, rng = self.law, self.rng
         n = law.sample_npe(rng)
         centre = self.pixels[rng.integers(len(self.pixels))] + rng.uniform(-0.5, 0.5, 2) * self.pitch
@@ -439,6 +463,6 @@ class GammaGenerator(ShowerGenerator):
         time = self._place(time, t0)
         amplitude = self._amp(len(pixel))
         signal, true_image = self.electronics(pixel, time, amplitude)
-        return signal.astype(np.float32), true_image, dict(npe=len(pixel), cx=centre[0], cy=centre[1], psi=psi, n_core=n_core,
+        return self._at_nsb(signal, nsb_mhz), true_image, dict(npe=len(pixel), cx=centre[0], cy=centre[1], psi=psi, n_core=n_core,
                                                            x=np.concatenate([d[0] for d in self._drawn]), y=np.concatenate([d[1] for d in self._drawn]),
                                                            pixel=pixel, time=time, amplitude=amplitude, **{f"p_{name}": value for name, value in p.items()})

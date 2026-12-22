@@ -74,7 +74,9 @@ camera at that rate:
 On real pixels a higher NSB lowers the gain (the voltage drop). The law ``gain_at_rate(r) = 1.026 / (1 + 0.384 ns x r)`` was measured on 16
 windows of real SST1M2 pedestal events (Sep-Nov 2026, 0.062 to 2.2 p.e./ns): in each window the rate and the gain were fitted on the variance and
 the skewness of the pixels. It falls about twice as fast as sst1mpipe's ``gain_drop_th``. A simulation at a high rate with the nominal gain would
-have too much variance: x1.5 at 0.7 p.e./ns.
+have too much variance: x1.5 at 0.7 p.e./ns. A shower added to this noise must be lowered too, with ``event(nsb_mhz=...)`` of the
+next section. That level is in the sst1mpipe convention and has no fixed ratio to ``rate`` (last-but-one limit below): for a level given in MHz,
+``RealNsbGenerator`` is simpler, the same number goes to both.
 
 .. list-table:: ``NsbGenerator(rate=r)`` against the real windows: threshold at 50 kHz, simulator / real - 1 (law fitted without the window tested)
    :header-rows: 1
@@ -99,8 +101,9 @@ Read the limits before using it:
   of the real camera (stars, pixel differences: with each pixel's measured rate it shrinks to 2-4 %); the rest is not explained yet.
 * The window at 1.17 p.e./ns lies off the law (its gain is 5 % below it).
 * Outside 0.06-2.2 p.e./ns the law is extrapolated.
-* ``rate`` is the p.e. rate of sim_telarray. sst1mpipe gives about 2.7 times more for the same real data, and the gap is not understood yet: say
-  which convention a level is quoted in.
+* ``rate`` is the p.e. rate of sim_telarray. sst1mpipe gives more for the same real data, and the gap is not understood yet: about 2.7 times in the
+  16 windows of this law; in the table of ``RealNsbGenerator``, another fit, 2.3 to 2.5 times up to 1000 MHz and 1.8 at 1958 MHz. Say which
+  convention a level is quoted in.
 * One telescope (SST1M2), one law for all pixels; the nights were picked stable within 1 %.
 
 **Seeds and processes.** ``seed`` takes anything ``numpy.random.default_rng`` takes. It sets the patterns, the Poisson numbers of p.e. (numba's
@@ -123,9 +126,17 @@ kind of output, the signed patch sums ``(432, 82)`` int16, for the NSB the **rea
 is the one sst1mpipe writes for a real run (MHz, from the variance of the pedestal events), not the p.e. rate of sim_telarray::
 
     from triggerkit.synthetic import GammaGenerator, RealNsbGenerator
-    gammas, nsb = GammaGenerator(seed=1), RealNsbGenerator(300.0, seed=2)        # a dark night is 100-200 MHz, a moon night 1000-4000
-    signal, true_image, info = gammas.event()
+    level = 1000.0                                                  # MHz: a dark night is 100-200, a moon night 1000-4000
+    gammas, nsb = GammaGenerator(seed=1), RealNsbGenerator(level, seed=2)
+    signal, true_image, info = gammas.event(nsb_mhz=level)          # the voltage drop of the shower at this level
     r0alpha = np.clip(np.rint(nsb.event() + signal), 0, 255).astype(np.uint8)
+
+**Give the level to both.** ``RealNsbGenerator`` lowers the amplitude of its own p.e. when the NSB rises, but it knows nothing of the shower you add. The
+signal of the shower generators (gammas, protons, muons) has the voltage drop of the production their laws were fitted on (``NSBmed4``, 300 MHz: a
+charge of 0.950 of the nominal one). ``event(nsb_mhz=level)`` multiplies it by the charge drop of sst1mpipe's model at ``level`` over the one at 300 MHz
+(:func:`~triggerkit.synthetic.gammas.voltage_drop_factor`): 1.035 at 100 MHz, 0.889 at 1000, 0.754 at 2000. Without it the shower is right at 300 MHz
+only: 3 % too low at 100 MHz, 13 % too high at 1000 MHz, 33 % at 2000 MHz. It is the correction of :class:`~triggerkit.data.RealNoise` and
+``triggerkit-merge``, with one factor for the camera instead of one per pixel; ``true_image`` and ``info`` do not change.
 
 What it has that sim_telarray does not, each measured on real pedestal events:
 
@@ -170,11 +181,12 @@ share their arguments and their output:
 * ``spe``: True (default) draws the amplitude of each p.e. from the single-p.e. spectrum of the production (mean 1, with its cross-talk tail);
   False gives every p.e. an amplitude of exactly 1.
 
-``event(t0=None)`` returns a tuple ``(signal, true_image, info)``:
+``event(t0=None, nsb_mhz=None)`` returns a tuple ``(signal, true_image, info)``:
 
 ``signal``
    ``(432, 82)`` float32, ADC per patch and per sample, noise-free and before the FADC clip: the same thing as ``true_signal_r0_alpha`` in a
-   simulation converted with ``triggerkit-convert --true-signal``. Each p.e. adds ``amplitude x pulse(sample - time)`` to the patch of its pixel;
+   simulation converted with ``triggerkit-convert --true-signal``. Each p.e. adds ``amplitude x pulse(sample - time)`` to the patch of its pixel
+   (times the voltage-drop factor when ``nsb_mhz`` is given);
    the pulse is the sim_telarray template, scaled and placed on the mean response of a patch to one p.e. measured in the production. There is no
    pedestal and no noise in it: add an NSB event.
 
@@ -202,7 +214,8 @@ share their arguments and their output:
    * - ``time``
      - ``(npe,)`` float, the start time of the pulse of each p.e. (samples, fractional); after the shift of ``t0`` when ``t0`` is given
    * - ``amplitude``
-     - ``(npe,)`` float, the amplitude of each p.e. in p.e. (mean 1; all 1 with ``spe=False``): the pulse it adds is scaled by it
+     - ``(npe,)`` float, the amplitude of each p.e. in p.e. (mean 1; all 1 with ``spe=False``), before the voltage-drop factor: the pulse it adds is
+       scaled by it
 
 **Gammas** (:meth:`GammaGenerator.event <triggerkit.synthetic.GammaGenerator.event>`). A gamma image is a CORE, a skewed ellipse with a time
 gradient along its major axis, and a HALO, the light around it (module docstring of :mod:`triggerkit.synthetic.gammas`). The p.e. arrays list the
@@ -322,7 +335,7 @@ worker process:
 
 Run one ``worker`` per process (``multiprocessing``, or a ``tf.data`` / PyTorch loader with worker processes), each with its own seed: numba's
 generator is global to a process, so two ``NsbGenerator`` must not share one. Draw ``t0`` and pass it to ``event(t0=...)`` to move the events in
-the window. The protons and muons have known gaps: read the table below before using them as a background class.
+the window. This stream is at 300 MHz; for another level, use ``RealNsbGenerator(level)`` and ``event(nsb_mhz=level)``. The protons and muons have known gaps: read the table below before using them as a background class.
 
 What was validated
 ------------------
