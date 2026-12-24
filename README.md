@@ -6,7 +6,7 @@ Distribution name: `ll-ml-triggerkit`. Import name: `triggerkit`.
 
 Python 3.12 or 3.13 (the hexagonal mapping of the camera comes from `dl1-data-handler`, which needs it). The tests run on 3.12 in CI (`.github/workflows/tests.yml`).
 The environment is described by `pyproject.toml` (Poetry); `poetry.lock` pins the versions the quantized models and their
-hls4ml export were validated with (TensorFlow 2.20, Keras 3.12, HGQ2 0.1.9, hls4ml 1.3.0).
+hls4ml export were validated with (TensorFlow 2.20, Keras 3.12, HGQ2 0.1.9, keras-hexagdly 0.7.3, hls4ml 1.4.0; in C simulation).
 
 ```bash
 poetry install                    # core + tests (the exact locked versions), WITHOUT a Keras backend: conversion, merge, night report, reading statistics files

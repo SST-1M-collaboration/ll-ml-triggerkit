@@ -127,11 +127,13 @@ the correspondences (``Conv3D`` -> ``QConv1D``, ``hgly.Conv2d`` -> ``hgly.QConv2
   reaches ``TARGET_EBOPS``, so that the size is a setting and not a result. The widths shrink where the loss does not need them.
 * ``share_neighbors`` (``SHARE_NEIGHBORS``) shares the weights of the neighbours of a cell in the hexagonal convolutions: far fewer products on the FPGA for a less general filter.
 
-What to watch. The log and ``history.csv`` get two more columns, ``ebops`` and ``beta``. At the start the widths are large (about 29 M EBOPs at epoch 1) and the network behaves almost like the
+What to watch. The log and ``history.csv`` get two more columns, ``ebops`` and ``beta``. At the start the widths are large (roughly 10 M EBOPs at epoch 1) and the network behaves almost like the
 float one; ``BetaPID`` waits ``warmup=4`` epochs, then raises ``beta`` until ``ebops`` falls to ``TARGET_EBOPS``, and the AUC drops as the bits are taken away. Two consequences:
 
 * ``best.keras`` is the epoch with the best AUC, and an early epoch can win because it is still big. Read the ``ebops`` of that epoch in ``history.csv`` before using it: a model that did not
   reach ``TARGET_EBOPS`` is not the model of that size. ``last.keras`` is at the end of the run, after the controller has settled.
+* The EBOPs of the layers with ``share_neighbors`` are counted lower since keras-hexagdly 0.7.3 (one product per shared weight, as on the FPGA): the figures and targets of earlier runs do not compare
+  with the present ones. A ``"ring"`` model of 2.5 M then is one of about 1.1 M now.
 * If ``ebops`` does not come down, ``beta`` is stuck at its bounds (``min_beta`` / ``max_beta`` of the callback): widen them or lower the target.
 
 Needs the ``qat`` extra.
@@ -181,7 +183,7 @@ BATCH_SIZE = 64
 PERCENT_VALIDATION = 0.2
 SEED = 1337
 SHARE_NEIGHBORS = "ring"                      # --model hgq2: weights shared between the neighbours of a cell: "ring", "sym", "diag" or False
-TARGET_EBOPS = 2.5e6                            # --model hgq2: size the quantized network is driven to (EBOPs, bit operations of one board)
+TARGET_EBOPS = 1.1e6                            # --model hgq2: size the quantized network is driven to (EBOPs, bit operations of one board; keras-hexagdly >= 0.7.3, 2.5e6 before)
 
 
 def in_window(n_pe):
@@ -348,7 +350,7 @@ def main():
     callbacks = []
     if quantized:       # HGQ2 adds beta * EBOPs to the loss; the PID moves beta until the network has TARGET_EBOPS
         from hgq.utils.sugar import BetaPID, FreeEBOPs
-        callbacks += [FreeEBOPs(), BetaPID(target_ebops=TARGET_EBOPS, init_beta=3e-9, p=1.0, i=0.1, warmup=4, log=True, min_beta=1e-11, max_beta=1e-7)]
+        callbacks += [FreeEBOPs(), BetaPID(target_ebops=TARGET_EBOPS, init_beta=7e-9, p=1.0, i=0.1, warmup=4, log=True, min_beta=1e-11, max_beta=1e-7)]
     callbacks += [ExactMetrics(eval_train, eval_val, batches=300),                          # EXACT ...: exact AUC and efficiency at 1 % of the NSB, all and in the n_pe window
                  ParticleRates(particles_val, batches=100),                                 # PARTICLES ...: gammas, protons and muons above the cut that keeps 1 % of the NSB
                  # after ExactMetrics: it reads the value ExactMetrics has just put in the logs

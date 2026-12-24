@@ -401,8 +401,8 @@ network has the size you ask for::
     from hgq.utils.sugar import BetaPID, FreeEBOPs
 
     callbacks = [FreeEBOPs(),                              # puts "ebops" in the logs and history.csv
-                 BetaPID(target_ebops=2.5e6,               # the size the network is driven to
-                         init_beta=3e-9,                   # beta at the start
+                 BetaPID(target_ebops=1.1e6,               # the size the network is driven to
+                         init_beta=7e-9,                   # beta at the start
                          p=1.0, i=0.1,                     # PID gains: a small i makes beta rise slowly
                          warmup=4,                         # epochs with beta fixed, before squeezing
                          log=True,                         # the error in EBOPs is read in log scale
@@ -412,23 +412,30 @@ network has the size you ask for::
 
 ``target_ebops`` is the setting; ``beta`` is moved by the controller.
 
+.. important::
+
+   **keras-hexagdly 0.7.3 counts the EBOPs of the layers with** ``share_neighbors`` **lower**: one product per shared weight, as the exported kernel does, instead of one per neighbour. The network is the same, the number is not:
+   a saved ``"ring"`` model is counted 2.2 to 2.5 times lower (3.27 M then, 1.31 M now), a ``"sym"`` or ``"diag"`` one 1.4 times lower, an unshared one the same. A target chosen before has to be converted, or the training stops at a network
+   about twice as large: 2.5 M then is about 1.1 M now for ``"ring"``. ``beta`` multiplies a smaller number, so ``init_beta`` was raised by the same factor (3e-9 then, 7e-9 now). These two values are converted from the run below; no training was made with them yet.
+
 Step 4: what to read while it trains
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``ebops`` and ``beta`` are two more columns of the log and of ``history.csv``. The run of 2026-11-30 (30 epochs, ``target_ebops=2.5e6``):
+``ebops`` and ``beta`` are two more columns of the log and of ``history.csv``. The run of 2026-11-30 (30 epochs, ``target_ebops=2.5e6`` and ``init_beta=3e-9`` in the
+count before keras-hexagdly 0.7.3; the present count is known for the two epochs whose model was kept):
 
 .. csv-table::
-   :header: "epoch", "EBOPs", "validation zone AUC", "zone efficiency at 1 % of the NSB"
-   :widths: 10, 15, 25, 35
+   :header: "epoch", "EBOPs, count of the run", "EBOPs, present count", "validation zone AUC", "zone efficiency at 1 % of the NSB"
+   :widths: 10, 20, 20, 25, 35
 
-   1, "29.1 M", 0.942, 0.715
-   5, "14.3 M", 0.985, 0.914
-   13, "7.19 M", 0.990, 0.941
-   30, "3.27 M", 0.985, 0.927
+   1, "29.1 M", "", 0.942, 0.715
+   5, "14.3 M", "", 0.985, 0.914
+   13, "7.19 M", "2.66 M", 0.990, 0.941
+   30, "3.27 M", "1.31 M", 0.985, 0.927
 
-* **The target is not guaranteed.** After 30 epochs: 3.27 M, above 2.5 M and still falling. If ``ebops`` stops above the target, give more epochs, or a larger ``i`` or ``init_beta``, and check that
+* **The target is not guaranteed.** After 30 epochs of that run: 3.27 M, above its target of 2.5 M and still falling. If ``ebops`` stops above the target, give more epochs, or a larger ``i`` or ``init_beta``, and check that
   ``beta`` is not at ``min_beta`` or ``max_beta``.
-* **``best.keras`` is not the small model**: it is the epoch with the best AUC, here epoch 13 at 7.19 M EBOPs. Read the ``ebops`` of the epoch you keep. For the export use ``last.keras``.
+* **``best.keras`` is not the small model**: it is the epoch with the best AUC, here epoch 13, more than twice the EBOPs of epoch 30. Read the ``ebops`` of the epoch you keep. For the export use ``last.keras``.
 * The earlier quantized model (qat7) had a zone AUC of 0.965 and an efficiency of 0.85 to 0.87 on the same task.
 
 Step 5: save and load
@@ -531,7 +538,7 @@ All four must be 0: a difference at [1] is the rewrite, at [2] the freeze, at [3
     hls_model.build(csim=False, synth=True, cosim=False, validation=False, export=False)
     hls4ml.report.read_vivado_report("build_board")        # latency, LUT, FF, DSP, BRAM_18K
 
-For that model (``last.keras``, 3.27 M EBOPs, ``Resource``, 4 ns, VC707): **88 225 LUT** (29 %), 78 567 FF, 475 DSP, 225 BRAM_18K, latency 1620 to 4320 cycles (6.6 to 17.5 us), estimated Fmax
+For that model (``last.keras``, 1.31 M EBOPs, ``Resource``, 4 ns, VC707), exported with keras-hexagdly 0.7.0 and hls4ml 1.3.0 (not synthesised again since; the kernels of the hexagonal layers have changed): **88 225 LUT** (29 %), 78 567 FF, 475 DSP, 225 BRAM_18K, latency 1620 to 4320 cycles (6.6 to 17.5 us), estimated Fmax
 247 MHz (4.048 ns for 4.00 asked: a small margin); 54 s.
 
 This is an ESTIMATE made before placement: for the model studied earlier (qat7) it was about three times above the figure after routing in Vivado (about 104 k LUT against 34 k). Use it to compare

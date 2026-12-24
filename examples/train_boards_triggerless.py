@@ -1,4 +1,4 @@
-"""Quantized (HGQ2) per-board hex CNN, 3 boards, 16 samples (12..27), ring-shared weights, 3 M EBOPs, on the triggerless NSB. Edit the constants, then: python train_boards_triggerless.py
+"""Quantized (HGQ2) per-board hex CNN, 3 boards, 16 samples (12..27), ring-shared weights, 1.2 M EBOPs, on the triggerless NSB. Edit the constants, then: python train_boards_triggerless.py
 
 Data: the folder dataset_hdf5_v1 (gammas/, protons/, muons/, nsb_triggerless/{train,val}). Needs the `qat` extra. Explained in docs/boards.rst."""
 import glob
@@ -26,7 +26,7 @@ OUTPUT = "trained_boards_triggerless"   # best.keras, last.keras and history.csv
 EPOCHS = 50
 EVENTS_PER_TYPE = 50_000                # events of each type read to train on; a quarter of it to validate
 WINDOW = Fixed(12, 16)                  # samples 12..27 of the 82, the same for every event: nothing is aligned
-TARGET_EBOPS = 3e6                      # size of the network: bit operations of one board
+TARGET_EBOPS = 1.2e6                    # size of the network: bit operations of one board, as keras-hexagdly >= 0.7.3 counts them (3e6 before)
 SHARE = "ring"                          # weights shared between the neighbours of a cell: one for the centre, one for the ring
 N_LOW, N_HIGH = 30, 60                  # p.e. on a board: weight 0 below 30, 1 above 60. Gammas and muons are positives, protons negatives
 PROTON_WEIGHT = 1.0                     # a proton counts as much as a NSB window
@@ -119,7 +119,7 @@ model = make_model()
 model.compile(optimizer=keras.optimizers.Adam(1e-3), loss={"board_logits": loss})
 model.fit(train.map(pack), validation_data=val.map(pack), epochs=EPOCHS, verbose=2, callbacks=[
     FreeEBOPs(),                                                                                 # puts the EBOPs of the network in the logs
-    BetaPID(target_ebops=TARGET_EBOPS, init_beta=3e-9, p=1.0, i=0.1, warmup=4, log=True, min_beta=1e-11, max_beta=1e-7),  # beta * EBOPs is in the loss; this sets beta
+    BetaPID(target_ebops=TARGET_EBOPS, init_beta=7e-9, p=1.0, i=0.1, warmup=4, log=True, min_beta=1e-11, max_beta=1e-7),  # beta * EBOPs is in the loss; this sets beta
     ExactMetrics(train.map(event), val.map(event), batches=2000),                               # exact AUC and efficiency at 1 % of the NSB, all and in the zone
     keras.callbacks.ModelCheckpoint(f"{OUTPUT}/best.keras", monitor="val_exact_zone_auc", mode="max", save_best_only=True),  # read its ebops in history.csv
     keras.callbacks.CSVLogger(f"{OUTPUT}/history.csv"),                                         # one line per epoch: loss, ebops, beta, the exact metrics

@@ -4,6 +4,28 @@ All notable changes to `ll-ml-triggerkit`. The format follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-24
+
+The optional packages of the quantized models: keras-hexagdly 0.7.3 and hls4ml 1.4. The code of triggerkit does not change. **Read "Changed" before training a quantized model with shared weights: its EBOPs target has to be converted.**
+
+### Changed
+- `keras-hexagdly` `>=0.7.3,<0.8` (extras `hexcnn` and `qat`; it was `>=0.7.0,<0.8`, and the lock file held 0.7.0). **The EBOPs of the layers with `share_neighbors` are counted lower**: one product per shared weight, as the exported kernel does, instead of one per neighbour. The same saved models give:
+
+  | Model | before | with 0.7.3 |
+  |---|---|---|
+  | board model of `docs/boards.rst`, `"ring"` | 3.27 M | 1.31 M |
+  | qat7, `"ring"` | 1.92 M | 0.88 M |
+  | qat7, `"sym"` | 1.81 M | 1.27 M |
+  | qat7, `"diag"` | 1.89 M | 1.35 M |
+
+  A training that keeps its old target stops, without a message, at a network about twice as large with `"ring"`. This already applies to an installation of 0.4.0 with `pip`, whose range accepted 0.7.3. Models without shared weights are not concerned. The outputs of the board model do not change: bit-identical on 256 events under TensorFlow, JAX and PyTorch.
+- `examples/train_hexcnn_boards_npe.py`: `TARGET_EBOPS` 2.5e6 -> 1.1e6. `examples/train_boards_triggerless.py`: 3e6 -> 1.2e6. In both, `init_beta` 3e-9 -> 7e-9, since `beta` multiplies a smaller number. The values are converted from saved models; no training was made with them yet.
+- `hls4ml` 1.4.0 (extra `qat`; it was 1.3.0). The export of the board model is still exact in C simulation (300 events, 900 logits, no difference with the trained model), and the generated top function, types and layer settings are the same files as with 1.3.0. No synthesis was run: the resources given in `docs/boards.rst` are those of keras-hexagdly 0.7.0 and hls4ml 1.3.0. `hgq2` stays at 0.1.9 (0.2 needs Keras 3.15) and `quantizers` below 2.
+
+### Documentation
+- `docs/boards.rst`: the two counts of the EBOPs, and which one each figure uses.
+- The site has a version menu, under the search box: every release from 0.4.0 on, and `main`. The address of the site opens the latest release (it was `main`), so the existing links keep working. `docs/build_versions.py` builds all the versions; a tag `v*` publishes the site again.
+
 ## [0.4.0] - 2026-12-22
 
 triggerkit runs under any Keras 3 backend (TensorFlow, JAX, PyTorch) and imports none of them itself: **no backend is installed by default any more**, see "Changed (breaking)". The names did not change, and a script written for the TensorFlow-only versions keeps running under the TensorFlow backend in most cases ("Coming from a TensorFlow-only version" in `docs/installation.rst`). The statistics and the night report are interactive HTML pages. New: synthetic events (`triggerkit.synthetic`), the voltage drop of the SiPMs in the merges on real noise, and three other ways to combine the neighbours in the TDSCAN.
